@@ -22,10 +22,7 @@ class ExportDialog extends StatefulWidget {
 }
 
 class _ExportDialogState extends State<ExportDialog> {
-  ExportArchiveFormat _format = ExportArchiveFormat.zip;
-  BuildTool _buildTool = BuildTool.maven;
-  bool _includeJavaSources = true;
-  bool _kioskMode = false;
+  bool _kioskMode = true;
   ExportTargetPlatform _targetPlatform = ExportTargetPlatform.windows;
 
   @override
@@ -41,110 +38,45 @@ class _ExportDialogState extends State<ExportDialog> {
       ),
       content: SizedBox(
         width: 420,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(context.tr('Archive format'),
-                  style: theme.textTheme.titleSmall),
-              const SizedBox(height: 8),
-              _FormatTile(
-                icon: Icons.folder_zip_outlined,
-                title: 'ZIP',
-                subtitle: '.zip',
-                selected: _format == ExportArchiveFormat.zip,
-                onTap: () =>
-                    setState(() => _format = ExportArchiveFormat.zip),
-              ),
-              _FormatTile(
-                icon: Icons.compress_outlined,
-                title: 'TAR + GZIP',
-                subtitle: '.tar.gz',
-                selected: _format == ExportArchiveFormat.tarGz,
-                onTap: () =>
-                    setState(() => _format = ExportArchiveFormat.tarGz),
-              ),
-              const SizedBox(height: 16),
-              Text(context.tr('Build tool'), style: theme.textTheme.titleSmall),
-              const SizedBox(height: 2),
-              Text(
-                context.tr('Build files added to the archive root.'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            CheckboxListTile(
+              value: _kioskMode,
+              onChanged: (value) => setState(() => _kioskMode = value ?? true),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              dense: true,
+              title: Text(context.tr('Kiosk mode')),
+              subtitle: Text(
+                context.tr('Start full-screen without a title bar. ESC is disabled.'),
                 style: theme.textTheme.bodySmall,
               ),
+            ),
+            if (_kioskMode) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                context.tr('Where will the application be used?'),
+                style: theme.textTheme.titleSmall,
+              ),
               const SizedBox(height: 8),
               _FormatTile(
-                icon: Icons.account_tree_outlined,
-                title: 'Maven',
-                subtitle: 'pom.xml',
-                selected: _buildTool == BuildTool.maven,
-                onTap: () => setState(() => _buildTool = BuildTool.maven),
+                icon: Icons.desktop_windows_outlined,
+                title: 'Windows',
+                subtitle: '.exe',
+                selected: _targetPlatform == ExportTargetPlatform.windows,
+                onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.windows),
               ),
               _FormatTile(
-                icon: Icons.settings_suggest_outlined,
-                title: 'Gradle',
-                subtitle: 'build.gradle, settings.gradle',
-                selected: _buildTool == BuildTool.gradle,
-                onTap: () => setState(() => _buildTool = BuildTool.gradle),
+                icon: Icons.terminal_outlined,
+                title: 'Linux',
+                subtitle: context.tr('Executable bundle'),
+                selected: _targetPlatform == ExportTargetPlatform.linux,
+                onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.linux),
               ),
-              _FormatTile(
-                icon: Icons.block_outlined,
-                title: context.tr('None'),
-                subtitle: context.tr('Only sources and scenes'),
-                selected: _buildTool == BuildTool.none,
-                onTap: () => setState(() => _buildTool = BuildTool.none),
-              ),
-              const SizedBox(height: 12),
-              CheckboxListTile(
-                value: _includeJavaSources,
-                onChanged: (value) =>
-                    setState(() => _includeJavaSources = value ?? true),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                title: Text(context.tr('Include Java sources')),
-                subtitle: Text(
-                  context.tr('Add the generated Java files to the archive.'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-              const SizedBox(height: 4),
-              CheckboxListTile(
-                value: _kioskMode,
-                onChanged: (value) =>
-                    setState(() => _kioskMode = value ?? false),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-                title: Text(context.tr('Kiosk mode')),
-                subtitle: Text(
-                  context.tr(
-                      'Start full-screen without a title bar. ESC is disabled.'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
-              if (_kioskMode) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(context.tr('Where will the application be used?'),
-                    style: theme.textTheme.titleSmall),
-                const SizedBox(height: 8),
-                _FormatTile(
-                  icon: Icons.desktop_windows_outlined,
-                  title: 'Windows',
-                  subtitle: '.exe',
-                  selected: _targetPlatform == ExportTargetPlatform.windows,
-                  onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.windows),
-                ),
-                _FormatTile(
-                  icon: Icons.terminal_outlined,
-                  title: 'Linux',
-                  subtitle: context.tr('Executable bundle'),
-                  selected: _targetPlatform == ExportTargetPlatform.linux,
-                  onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.linux),
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
       actions: <Widget>[
@@ -159,9 +91,9 @@ class _ExportDialogState extends State<ExportDialog> {
                   ? (_targetPlatform == ExportTargetPlatform.windows
                       ? ExportArchiveFormat.zip
                       : ExportArchiveFormat.tarGz)
-                  : _format,
-              includeJavaSources: _includeJavaSources,
-              buildTool: _buildTool,
+                  : ExportArchiveFormat.zip,
+              includeJavaSources: true,
+              buildTool: BuildTool.maven,
               kioskMode: _kioskMode,
               targetPlatform: _kioskMode ? _targetPlatform : null,
             ),
