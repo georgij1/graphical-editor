@@ -843,7 +843,13 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                         final versions = controller.history.versions;
                                         final idx = versions.indexWhere((v) => v.revision == p.revision);
                                         final version = idx >= 0 ? versions[idx] : null;
-                                        final previous = (idx >= 0 && idx + 1 < versions.length) ? versions[idx + 1] : null;
+                                        final pubIdx = pubs.indexOf(p);
+                                        ProjectVersion? previous;
+                                        if (pubIdx >= 0 && pubIdx + 1 < pubs.length) {
+                                          final prevPubRev = pubs[pubIdx + 1].revision;
+                                          previous = versions.cast<ProjectVersion?>().firstWhere((v) => v!.revision == prevPubRev, orElse: () => null);
+                                        }
+                                        previous ??= (idx >= 0 && idx + 1 < versions.length) ? versions[idx + 1] : null;
                                         if (version != null) {
                                           showDialog<void>(
                                             context: context,
