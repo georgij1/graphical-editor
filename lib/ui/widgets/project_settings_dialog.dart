@@ -767,6 +767,8 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                       previous: i + 1 < versions.length
                                           ? versions[i + 1]
                                           : null,
+                                      controller: controller,
+                                      project: widget.project,
                                     ),
                                   for (final build
                                       in history.builds.take(5))
@@ -1468,10 +1470,14 @@ class _VersionLine extends StatelessWidget {
   const _VersionLine({
     required this.version,
     this.previous,
+    required this.controller,
+    required this.project,
   });
 
   final ProjectVersion version;
   final ProjectVersion? previous;
+  final EditorController controller;
+  final Project project;
 
   @override
   Widget build(BuildContext context) {
@@ -1483,6 +1489,8 @@ class _VersionLine extends StatelessWidget {
         builder: (_) => _VersionDetailDialog(
           version: version,
           previous: previous,
+          controller: controller,
+          project: project,
         ),
       ),
       child: Container(
@@ -1696,14 +1704,28 @@ class _VersionFileDiff extends StatelessWidget {
 
 /// Detail modal of a released version: what changed compared to the previous
 /// version.
-class _VersionDetailDialog extends StatelessWidget {
+class _VersionDetailDialog extends StatefulWidget {
   const _VersionDetailDialog({
     required this.version,
     this.previous,
+    required this.controller,
+    required this.project,
   });
 
   final ProjectVersion version;
   final ProjectVersion? previous;
+  final EditorController controller;
+  final Project project;
+
+  @override
+  State<_VersionDetailDialog> createState() => _VersionDetailDialogState();
+}
+
+class _VersionDetailDialogState extends State<_VersionDetailDialog> {
+  bool _publishing = false;
+
+  ProjectVersion get version => widget.version;
+  ProjectVersion? get previous => widget.previous;
 
   List<String> get addedScenes => version.sceneNames
       .where((name) => previous == null || !previous!.sceneNames.contains(name))
@@ -1720,6 +1742,17 @@ class _VersionDetailDialog extends StatelessWidget {
     const prefix = 'Updated file: ';
     if (s.startsWith(prefix)) return s.substring(prefix.length).trim();
     return null;
+  }
+
+  Future<void> _publishVersion() async {
+    setState(() => _publishing = true);
+    final ok = await widget.controller.publishSharedProject(widget.project);
+    if (!mounted) return;
+    setState(() => _publishing = false);
+    final msg = ok
+        ? context.tr('Version published.')
+        : (widget.controller.collaborationNotice ?? context.tr('Could not publish the project.'));
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   @override
@@ -1851,6 +1884,22 @@ class _VersionDetailDialog extends StatelessWidget {
                       ),
                   ],
                 ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  FilledButton.icon(
+                    onPressed: _publishing ? null : _publishVersion,
+                    icon: _publishing
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.cloud_upload_outlined, size: 18),
+                    label: Text(context.tr('Publish version')),
+                  ),
+                ],
               ),
             ),
           ],

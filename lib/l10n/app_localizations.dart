@@ -510,6 +510,8 @@ class AppLocalizations {
         'Новый владелец должен быть участником проекта.',
     'Ownership transferred to {0}.': 'Право владения передано {0}.',
     'Failed to transfer ownership.': 'Не удалось передать право владения.',
+    'Publish version': 'Опубликовать версию',
+    'Version published.': 'Версия опубликована.',
     'Publish project': 'Опубликовать проект',
     'Publication': 'Публикация',
     'Not published': 'Не опубликован',
