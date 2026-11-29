@@ -92,6 +92,7 @@ class EditorController extends ChangeNotifier {
   String _languageCode = 'en';
   Future<void> _persistChain = Future.value();
   int _persistGeneration = 0;
+  DateTime? _lastHistoryAt;
   int _idCounter = 0;
 
   // ------------------------------------------------------------------------ auth
@@ -2386,6 +2387,7 @@ class EditorController extends ChangeNotifier {
     }
     _currentProject?.updatedAt = DateTime.now();
     final generation = ++_persistGeneration;
+    final project = _currentProject;
     _persistChain = _persistChain.then((_) async {
       if (generation != _persistGeneration) return;
       try {
@@ -2394,6 +2396,9 @@ class EditorController extends ChangeNotifier {
         if (isAutoSaveMode && _dirty) {
           _dirty = false;
           notifyListeners();
+        }
+        if (project != null) {
+          await _recordFileChangeHistory(project, force: explicit);
         }
       } catch (_) {}
     });
@@ -4099,6 +4104,34 @@ class EditorController extends ChangeNotifier {
     history = result.value!;
     notifyListeners();
     return history;
+  }
+
+  Future<void> _recordFileChangeHistory(Project project, {bool force = false}) async {
+    final token = _token;
+    if (token == null || project.id.isEmpty) return;
+    final now = DateTime.now();
+    if (!force && _lastHistoryAt != null && now.difference(_lastHistoryAt!) < const Duration(seconds: 60)) {
+      return;
+    }
+    final open = _openSource?.path;
+    final summary = open != null && open.isNotEmpty
+        ? 'Updated file: $open'
+        : 'Updated project files';
+    final result = await _api.createProjectVersion(
+      token,
+      project.id,
+      summary,
+      project.revision,
+      scenesCount: project.scenes.length,
+      filesCount: project.scenes.length + project.sourceOverrides.length,
+      sceneNames: project.scenes.map((scene) => scene.name).toList(),
+    );
+    if (result.isOk && result.value != null) {
+      _lastHistoryAt = now;
+      if (history.projectId == project.id) {
+        history = result.value!;
+      }
+    }
   }
 
   /// Fixes the current state of the project as a released version.
