@@ -513,6 +513,8 @@ class AppLocalizations {
     'Publish version': 'Опубликовать версию',
     'Version published.': 'Версия опубликована.',
     'Publish project': 'Опубликовать проект',
+    'Publication history': 'История публикаций',
+    'No publications yet.': 'Публикаций пока нет.',
     'Publication': 'Публикация',
     'Not published': 'Не опубликован',
     'Publish again': 'Опубликовать снова',

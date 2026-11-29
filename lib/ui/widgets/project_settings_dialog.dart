@@ -817,6 +817,56 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                 ? 'Publish again'
                                 : 'Publish project')),
                           ),
+                          const SizedBox(height: 12),
+                          Text(
+                            context.tr('Publication history'),
+                            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 8),
+                          ListenableBuilder(
+                            listenable: controller,
+                            builder: (context, _) {
+                              final pubs = controller.history.publications.take(10).toList();
+                              if (pubs.isEmpty) {
+                                return Text(
+                                  context.tr('No publications yet.'),
+                                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                                );
+                              }
+                              String two(int v) => v.toString().padLeft(2, '0');
+                              return Column(
+                                children: <Widget>[
+                                  for (final p in pubs)
+                                    Container(
+                                      width: double.infinity,
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        color: theme.colorScheme.surfaceContainerHighest,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        children: <Widget>[
+                                          Icon(Icons.cloud_done_outlined, size: 16, color: theme.colorScheme.primary),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              p.author.isEmpty ? context.tr('Unknown') : p.author,
+                                              style: theme.textTheme.bodyMedium,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${p.date.toLocal().year}-${two(p.date.toLocal().month)}-${two(p.date.toLocal().day)} ${two(p.date.toLocal().hour)}:${two(p.date.toLocal().minute)}',
+                                            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),

@@ -52,7 +52,8 @@ public class HistoryStore {
                 "projectId", projectId,
                 "versions", List.of(),
                 "builds", List.of(),
-                "checks", List.of()));
+                "checks", List.of(),
+                "publications", List.of()));
     }
 
     @Transactional
@@ -80,6 +81,16 @@ public class HistoryStore {
         List<Object> builds = new ArrayList<>((List<Object>) data.getOrDefault("builds", new ArrayList<>()));
         builds.add(0, build);
         data.put("builds", builds);
+        save(projectId, data);
+        return data;
+    }
+
+    @Transactional
+    public Map<String, Object> recordPublication(String projectId, Map<String, Object> publication) {
+        Map<String, Object> data = readData(projectId);
+        List<Object> publications = new ArrayList<>((List<Object>) data.getOrDefault("publications", new ArrayList<>()));
+        publications.add(0, publication);
+        data.put("publications", publications);
         save(projectId, data);
         return data;
     }

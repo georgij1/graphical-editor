@@ -163,6 +163,10 @@ abstract class ApiClient {
   Future<ApiResult<ProjectHistory>> recordProjectBuild(
       String token, String projectId, BuildRecord build);
 
+  /// Records a publication event in the project history.
+  Future<ApiResult<ProjectHistory>> recordProjectPublication(
+      String token, String projectId, {int revision = 0, String summary = ''});
+
   /// File check/compilation history for a project file.
   Future<ApiResult<List<FileCheckRecord>>> getFileCheckHistory(
       String token, String projectId, {required String file, int limit = 50});
@@ -642,6 +646,19 @@ class HttpApiClient implements ApiClient {
     final result = await _projectRequest(
         'POST', '/projects/$projectId/builds', token,
         body: build.toJson());
+    if (!result.isOk || result.value == null) {
+      return ApiResult<ProjectHistory>.failure(result.status, result.message);
+    }
+    return ApiResult<ProjectHistory>.ok(
+        ProjectHistory.fromJson(result.value!));
+  }
+
+  @override
+  Future<ApiResult<ProjectHistory>> recordProjectPublication(
+      String token, String projectId, {int revision = 0, String summary = ''}) async {
+    final result = await _projectRequest(
+        'POST', '/projects/$projectId/publications', token,
+        body: <String, dynamic>{'revision': revision, 'summary': summary});
     if (!result.isOk || result.value == null) {
       return ApiResult<ProjectHistory>.failure(result.status, result.message);
     }

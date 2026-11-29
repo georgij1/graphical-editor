@@ -164,14 +164,46 @@ class BuildRecord {
       );
 }
 
+/// A record of project publication.
+class PublicationRecord {
+  const PublicationRecord({
+    required this.date,
+    required this.author,
+    this.revision = 0,
+    this.summary = '',
+  });
+
+  final DateTime date;
+  final String author;
+  final int revision;
+  final String summary;
+
+  factory PublicationRecord.fromJson(Map<String, dynamic> json) => PublicationRecord(
+        date: DateTime.tryParse(json['date'] as String? ?? '')?.toUtc() ??
+            DateTime.now().toUtc(),
+        author: json['author'] as String? ?? '',
+        revision: (json['revision'] as num?)?.toInt() ?? 0,
+        summary: json['summary'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'date': date.toIso8601String(),
+        'author': author,
+        'revision': revision,
+        'summary': summary,
+      };
+}
+
 /// The whole history of a project.
 class ProjectHistory {
   ProjectHistory({
     this.projectId = '',
     List<ProjectVersion>? versions,
     List<BuildRecord>? builds,
+    List<PublicationRecord>? publications,
   })  : versions = versions ?? <ProjectVersion>[],
-        builds = builds ?? <BuildRecord>[];
+        builds = builds ?? <BuildRecord>[],
+        publications = publications ?? <PublicationRecord>[];
 
   final String projectId;
 
@@ -180,6 +212,9 @@ class ProjectHistory {
 
   /// The builds, newest first.
   final List<BuildRecord> builds;
+
+  /// Publication events, newest first.
+  final List<PublicationRecord> publications;
 
   /// The version that is being built now.
   ProjectVersion? get latestVersion =>
@@ -198,6 +233,13 @@ class ProjectHistory {
         builds: [
           for (final b in (json['builds'] as List? ?? []))
             BuildRecord.fromJson(b as Map<String, dynamic>),
+        ],
+        publications: [
+          for (final p in (json['publications'] as List? ?? []))
+            if (p is Map<String, dynamic>)
+              PublicationRecord.fromJson(p)
+            else if (p is Map)
+              PublicationRecord.fromJson(Map<String, dynamic>.from(p)),
         ],
       );
 }

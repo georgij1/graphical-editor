@@ -101,4 +101,20 @@ public class HistoryController {
         if (!build.containsKey("author")) build.put("author", jwt.email(claims));
         return ResponseEntity.ok(history.recordBuild(id, build));
     }
+
+    @PostMapping("/projects/{id}/publications")
+    @Operation(summary = "Record a publication")
+    public ResponseEntity<?> recordPublication(@RequestHeader("Authorization") String auth, @PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
+        var claims = auth(auth);
+        if (claims == null) return ResponseEntity.status(401).body(Map.of("error", "Not authenticated."));
+        SharedProject project = projects.find(id);
+        if (project == null) return ResponseEntity.status(404).body(Map.of("error", "Project not found."));
+        if (!project.canEdit(jwt.userId(claims), jwt.email(claims))) {
+            return ResponseEntity.status(403).body(Map.of("error", "You cannot change this project."));
+        }
+        Map<String, Object> publication = new HashMap<>(body == null ? Map.of() : body);
+        if (!publication.containsKey("date")) publication.put("date", Instant.now().toString());
+        if (!publication.containsKey("author")) publication.put("author", jwt.email(claims));
+        return ResponseEntity.ok(history.recordPublication(id, publication));
+    }
 }

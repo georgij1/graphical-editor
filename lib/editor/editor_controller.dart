@@ -2999,6 +2999,12 @@ class EditorController extends ChangeNotifier {
     project.replaceMembers(saved.members);
     _collabRevision = saved.revision;
     _persist();
+    try {
+      final pub = await _api.recordProjectPublication(token, project.id, revision: project.revision, summary: 'Published project');
+      if (pub.isOk && pub.value != null && history.projectId == project.id) {
+        history = pub.value!;
+      }
+    } catch (_) {}
     collaborationNotice =
         'The project has been published for the participants.';
     notifyListeners();
