@@ -57,8 +57,6 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
   String _inviteRole = 'editor';
 
   bool _busy = false;
-  String? _message;
-  bool _error = false;
   OverlayEntry? _toastEntry;
 
   /// Debounce timer for auto-saving name/description after the user stops
@@ -146,10 +144,6 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
   }
 
   void _say(String message, {bool error = false}) {
-    setState(() {
-      _message = message;
-      _error = error;
-    });
     _showOverlayToast(message, error: error);
   }
 
@@ -261,10 +255,7 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
-    setState(() {
-      _busy = true;
-      _message = null;
-    });
+    setState(() => _busy = true);
     await action();
     if (mounted) setState(() => _busy = false);
   }
@@ -825,42 +816,6 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                         ],
                       ),
                     ),
-                    if (_message != null) ...<Widget>[
-                      const SizedBox(height: 12),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: _error
-                              ? theme.colorScheme.errorContainer
-                              : theme.colorScheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              _error ? Icons.error : Icons.check_circle,
-                              size: 16,
-                              color: _error
-                                  ? theme.colorScheme.onErrorContainer
-                                  : theme.colorScheme.onPrimaryContainer,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                _message!,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: _error
-                                      ? theme.colorScheme.onErrorContainer
-                                      : theme.colorScheme
-                                          .onPrimaryContainer,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
