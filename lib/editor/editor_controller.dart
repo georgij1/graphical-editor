@@ -4040,17 +4040,18 @@ class EditorController extends ChangeNotifier {
     );
   }
 
-  /// Downloads project source archive from server.
+  /// Downloads a full IDE-ready project source archive.
   Future<bool> downloadProjectSources(Project project) async {
-    final token = _token;
-    if (token == null) return false;
-    final result = await _api.downloadProjectArchive(token, project.id);
-    if (!result.isOk || result.value == null) return false;
-    final safeName = project.name.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-    final fileName = '${safeName.isEmpty ? 'project' : safeName}.zip';
+    final buildTool = project.buildTool == 'gradle' ? BuildTool.gradle : BuildTool.maven;
+    final options = ExportOptions(
+      format: ExportArchiveFormat.zip,
+      includeJavaSources: true,
+      buildTool: buildTool,
+    );
+    final bytes = _exporter.build(project, options);
     return _fileService.saveBytes(
-      result.value!,
-      fileName,
+      bytes,
+      _exporter.fileName(project, options.format),
       dialogTitle: 'Download project sources',
       allowedExtensions: const <String>['zip'],
       mimeType: 'application/zip',
