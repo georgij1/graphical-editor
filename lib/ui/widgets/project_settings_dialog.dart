@@ -607,6 +607,8 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                   enabled: !_busy,
                                   onRoleChanged: (role) =>
                                       _changeRole(member, role),
+                                  onNameChanged: (name) =>
+                                      _changeMemberName(member, name),
                                   onRemove: () => _removeParticipant(
                                       member.email),
                                 )),
@@ -1093,6 +1095,21 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
     });
   }
 
+  /// Changes the display name tag of a participant.
+  Future<void> _changeMemberName(ProjectMember member, String name) async {
+    await _run(() async {
+      final ok = await controller.changeCollaboratorName(member.email, name, widget.project);
+      if (!mounted) return;
+      if (!ok) {
+        _say(controller.collaborationNotice ??
+            context.tr('Could not update the participant name.'),
+            error: true);
+        return;
+      }
+      _say(context.tr('Participant name updated.'));
+    });
+  }
+
   /// Removes a participant from the project.
   Future<void> _removeParticipant(String email) async {
     await _run(() async {
@@ -1195,6 +1212,7 @@ class _ParticipantRow extends StatelessWidget {
     required this.isOwner,
     required this.enabled,
     required this.onRoleChanged,
+    required this.onNameChanged,
     required this.onRemove,
   });
 
@@ -1202,11 +1220,50 @@ class _ParticipantRow extends StatelessWidget {
   final bool isOwner;
   final bool enabled;
   final ValueChanged<String> onRoleChanged;
+  final ValueChanged<String> onNameChanged;
   final VoidCallback onRemove;
+
+  Future<void> _editName(BuildContext context) async {
+    final ctrl = TextEditingController(text: member.name);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Participant name tag')),
+        content: SizedBox(
+          width: 360,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: ctx.tr('Name tag'),
+              hintText: ctx.tr('e.g. Frontend developer'),
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+            onSubmitted: (v) => Navigator.of(ctx).pop(v),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(ctx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: Text(ctx.tr('Save')),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result == null) return;
+    onNameChanged(result.trim());
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final nameTag = member.name.trim();
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1215,27 +1272,79 @@ class _ParticipantRow extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          UserAvatar(dataUrl: null, email: member.email, radius: 16),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: UserAvatar(dataUrl: null, email: member.email, radius: 16),
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  member.email,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w500,
-                  ),
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        nameTag.isNotEmpty ? nameTag : member.email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (nameTag.isNotEmpty) ...<Widget>[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          member.email,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 if (isOwner) ...<Widget>[
-                  const SizedBox(height: 2),
-                  _RoleChoice(
-                    value: member.role,
-                    enabled: enabled,
-                    onChanged: (value) => onRoleChanged(value ?? 'editor'),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      _RoleChoice(
+                        value: member.role,
+                        enabled: enabled,
+                        onChanged: (value) => onRoleChanged(value ?? 'editor'),
+                      ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: enabled ? () => _editName(context) : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: theme.colorScheme.outlineVariant),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(Icons.badge_outlined, size: 14, color: theme.colorScheme.onSurfaceVariant),
+                              const SizedBox(width: 4),
+                              Text(
+                                nameTag.isNotEmpty ? context.tr('Edit tag') : context.tr('Add tag'),
+                                style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ] else ...<Widget>[
                   const SizedBox(height: 4),

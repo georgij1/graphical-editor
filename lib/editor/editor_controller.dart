@@ -3060,6 +3060,31 @@ class EditorController extends ChangeNotifier {
     return true;
   }
 
+  /// Changes the display name tag of a participant.
+  Future<bool> changeCollaboratorName(
+    String email,
+    String name, [
+    Project? target,
+  ]) async {
+    final token = _token;
+    final project = target ?? _currentProject;
+    if (token == null || project == null) return false;
+    final member = project.members
+        .cast<ProjectMember?>()
+        .firstWhere((m) => m!.email.toLowerCase() == email.toLowerCase(), orElse: () => null);
+    final role = member?.role ?? 'editor';
+    final result = await _api.addProjectMember(token, project.id, email, role, name: name);
+    if (!result.isOk || result.value == null) {
+      collaborationNotice = result.message ?? 'Could not update the participant name.';
+      notifyListeners();
+      return false;
+    }
+    project.replaceMembers(result.value!.members);
+    _persist();
+    notifyListeners();
+    return true;
+  }
+
   // ---------------------------------------------------------- invitation links
 
   /// The invitation found in the address of the page.

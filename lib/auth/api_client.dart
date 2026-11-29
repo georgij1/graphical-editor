@@ -124,7 +124,7 @@ abstract class ApiClient {
 
   /// Invites a person to the project.
   Future<ApiResult<Project>> addProjectMember(
-      String token, String projectId, String email, String role);
+      String token, String projectId, String email, String role, {String? name});
 
   /// Removes a person from the project.
   Future<ApiResult<Project>> removeProjectMember(
@@ -536,10 +536,12 @@ class HttpApiClient implements ApiClient {
 
   @override
   Future<ApiResult<Project>> addProjectMember(
-      String token, String projectId, String email, String role) async {
+      String token, String projectId, String email, String role, {String? name}) async {
+    final body = <String, dynamic>{'email': email, 'role': role};
+    if (name != null) body['name'] = name;
     final result = await _projectRequest(
         'POST', '/projects/$projectId/members', token,
-        body: <String, dynamic>{'email': email, 'role': role});
+        body: body);
     if (!result.isOk || result.value == null) {
       return ApiResult<Project>.failure(result.status, result.message);
     }

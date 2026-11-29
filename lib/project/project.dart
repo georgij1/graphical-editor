@@ -27,7 +27,7 @@ class SceneFile {
 
 /// A person who takes part in a shared project.
 class ProjectMember {
-  ProjectMember({required this.email, this.role = 'editor'});
+  ProjectMember({required this.email, this.role = 'editor', this.name = ''});
 
   /// Login of the participant.
   final String email;
@@ -35,13 +35,21 @@ class ProjectMember {
   /// `editor` may change the project, `viewer` may only read it.
   String role;
 
+  /// Display name/tag set by the project owner.
+  String name;
+
   bool get canEdit => role == 'editor';
 
-  Map<String, dynamic> toJson() => {'email': email, 'role': role};
+  Map<String, dynamic> toJson() => {
+        'email': email,
+        'role': role,
+        if (name.trim().isNotEmpty) 'name': name.trim(),
+      };
 
   factory ProjectMember.fromJson(Map<String, dynamic> json) => ProjectMember(
         email: json['email'] as String? ?? '',
         role: json['role'] as String? ?? 'editor',
+        name: (json['name'] as String?)?.trim() ?? '',
       );
 }
 

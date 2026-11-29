@@ -60,11 +60,16 @@ public class MembersController {
         if (!role.equals("editor") && !role.equals("viewer")) {
             return ResponseEntity.badRequest().body(Map.of("error", "Unknown role."));
         }
+        String memberName = str(body, "name").trim();
+        if (memberName.length() > 60) memberName = memberName.substring(0, 60);
         ProjectMember member = project.memberOf(memberEmail);
         if (member != null) {
             member.role = role;
+            if (body != null && body.containsKey("name")) {
+                member.name = memberName;
+            }
         } else {
-            project.members.add(new ProjectMember(memberEmail, role));
+            project.members.add(new ProjectMember(memberEmail, role, memberName));
         }
         SharedProject saved = projects.save(project);
         return ResponseEntity.ok(saved);
