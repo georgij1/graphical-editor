@@ -268,6 +268,7 @@ class AppLocalizations {
     'Download project sources': 'Скачать исходники проекта',
     'Project sources downloaded.': 'Исходники проекта скачаны.',
     'Could not download project sources.': 'Не удалось скачать исходники проекта.',
+    'Download build': 'Скачать сборку',
     'Export': 'Экспорт',
     'Delete': 'Удалить',
     'Delete account': '\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0430\u043a\u043a\u0430\u0443\u043d\u0442',

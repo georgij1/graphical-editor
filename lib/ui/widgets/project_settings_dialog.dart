@@ -1939,8 +1939,8 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
                   ),
                   FilledButton.icon(
                     onPressed: _busy ? null : _export,
-                    icon: const Icon(Icons.archive_outlined, size: 18),
-                    label: Text(context.tr('Export')),
+                    icon: const Icon(Icons.download_outlined, size: 18),
+                    label: Text(context.tr('Download build')),
                   ),
                 ],
               ),

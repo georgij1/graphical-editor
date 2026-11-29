@@ -99,7 +99,7 @@ class _ExportDialogState extends State<ExportDialog> {
             ),
           ),
           icon: const Icon(Icons.download_outlined, size: 18),
-          label: Text(context.tr('Export')),
+          label: Text(context.tr('Download build')),
         ),
       ],
     );
