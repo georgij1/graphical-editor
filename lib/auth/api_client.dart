@@ -1,4 +1,5 @@
 ﻿import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -109,6 +110,9 @@ abstract class ApiClient {
 
   /// Removes the project for everybody.
   Future<ApiResult<void>> deleteSharedProject(String token, String projectId);
+
+  /// Downloads project source archive as zip.
+  Future<ApiResult<Uint8List>> downloadProjectArchive(String token, String projectId);
 
   /// Announces that the project is open and reads who else is in it.
   Future<ApiResult<void>> heartbeatPresence(
@@ -500,6 +504,25 @@ class HttpApiClient implements ApiClient {
       return ApiResult<void>.failure(result.status, result.message);
     }
     return ApiResult<void>.ok(null);
+  }
+
+  @override
+  Future<ApiResult<Uint8List>> downloadProjectArchive(String token, String projectId) async {
+    try {
+      final response = await _client.get(
+        _uri('/projects/$projectId/download'),
+        headers: <String, String>{'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 60));
+      if (response.statusCode == 401) {
+        return ApiResult<Uint8List>.failure(ApiStatus.unauthorized, 'Not authenticated.');
+      }
+      if (response.statusCode >= 400) {
+        return ApiResult<Uint8List>.failure(ApiStatus.invalid, 'Could not download project.');
+      }
+      return ApiResult<Uint8List>.ok(response.bodyBytes);
+    } on Exception {
+      return ApiResult<Uint8List>.failure(ApiStatus.offline, 'Cannot reach the server.');
+    }
   }
 
   // Presence: announce that the project is open and read who else is in it.

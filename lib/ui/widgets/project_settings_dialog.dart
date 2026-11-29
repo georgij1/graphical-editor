@@ -529,12 +529,6 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                       _say(context.tr('Project duplicated.'));
                                     }),
                           ),
-                          _ActionButton(
-                            icon: Icons.archive_outlined,
-                            label: context.tr('Export'),
-                            onPressed: _busy ? null : _export,
-                          ),
-
                           TextButton.icon(
                             onPressed: _busy ? null : _delete,
                             icon: const Icon(Icons.delete_outline, size: 18),
@@ -850,7 +844,12 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                         }
                                         showDialog<void>(
                                           context: context,
-                                          builder: (_) => _PublicationDetailDialog(publication: p, versions: relevant),
+                                          builder: (_) => _PublicationDetailDialog(
+                                            publication: p,
+                                            versions: relevant,
+                                            controller: controller,
+                                            project: widget.project,
+                                          ),
                                         );
                                       },
                                       child: Container(
@@ -1771,23 +1770,57 @@ class _VersionFileDiff extends StatelessWidget {
   }
 }
 
-class _PublicationDetailDialog extends StatelessWidget {
+class _PublicationDetailDialog extends StatefulWidget {
   const _PublicationDetailDialog({
     required this.publication,
     required this.versions,
+    required this.controller,
+    required this.project,
   });
 
   final PublicationRecord publication;
   final List<ProjectVersion> versions;
+  final EditorController controller;
+  final Project project;
+
+  @override
+  State<_PublicationDetailDialog> createState() => _PublicationDetailDialogState();
+}
+
+class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
+  bool _busy = false;
+
+  Future<void> _export() async {
+    final options = await showExportDialog(context);
+    if (options == null) return;
+    if (!mounted) return;
+    setState(() => _busy = true);
+    final result = await widget.controller.exportProject(widget.project, options);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: Text(context.tr(result ? 'Project exported.' : 'Export failed.')),
+    ));
+  }
+
+  Future<void> _downloadSources() async {
+    setState(() => _busy = true);
+    final ok = await widget.controller.downloadProjectSources(widget.project);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+      content: Text(context.tr(ok ? 'Project sources downloaded.' : 'Could not download project sources.')),
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final date = publication.date.toLocal();
+    final date = widget.publication.date.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
     final dateStr = '${date.year}-${two(date.month)}-${two(date.day)} ${two(date.hour)}:${two(date.minute)}';
     final allChanges = <FileChangeRecord>[
-      for (final v in versions) ...v.changes,
+      for (final v in widget.versions) ...v.changes,
     ];
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
@@ -1810,18 +1843,18 @@ class _PublicationDetailDialog extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _DetailRow(label: context.tr('Author'), value: publication.author.isEmpty ? context.tr('Unknown') : publication.author),
-                    if (publication.summary.isNotEmpty) ...<Widget>[
+                    _DetailRow(label: context.tr('Author'), value: widget.publication.author.isEmpty ? context.tr('Unknown') : widget.publication.author),
+                    if (widget.publication.summary.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 8),
-                      Text(publication.summary, style: theme.textTheme.bodyMedium),
+                      Text(widget.publication.summary, style: theme.textTheme.bodyMedium),
                     ],
                     const SizedBox(height: 16),
                     Text(context.tr('What changed'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                     const SizedBox(height: 8),
-                    if (allChanges.isEmpty && versions.isEmpty)
+                    if (allChanges.isEmpty && widget.versions.isEmpty)
                       Text(context.tr('No specific changes recorded.'), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant))
                     else if (allChanges.isEmpty)
-                      for (final v in versions)
+                      for (final v in widget.versions)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: Text(v.summary.isEmpty ? context.tr('No specific changes recorded.') : v.summary, style: theme.textTheme.bodyMedium),
@@ -1831,6 +1864,27 @@ class _PublicationDetailDialog extends StatelessWidget {
                         _VersionFileDiff(path: c.path, before: c.before, after: c.after),
                   ],
                 ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _downloadSources,
+                    icon: const Icon(Icons.download_outlined, size: 18),
+                    label: Text(context.tr('Download project sources')),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _export,
+                    icon: const Icon(Icons.archive_outlined, size: 18),
+                    label: Text(context.tr('Export')),
+                  ),
+                ],
               ),
             ),
           ],

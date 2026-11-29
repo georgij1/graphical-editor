@@ -4040,6 +4040,23 @@ class EditorController extends ChangeNotifier {
     );
   }
 
+  /// Downloads project source archive from server.
+  Future<bool> downloadProjectSources(Project project) async {
+    final token = _token;
+    if (token == null) return false;
+    final result = await _api.downloadProjectArchive(token, project.id);
+    if (!result.isOk || result.value == null) return false;
+    final safeName = project.name.trim().replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final fileName = '${safeName.isEmpty ? 'project' : safeName}.zip';
+    return _fileService.saveBytes(
+      result.value!,
+      fileName,
+      dialogTitle: 'Download project sources',
+      allowedExtensions: const <String>['zip'],
+      mimeType: 'application/zip',
+    );
+  }
+
   /// Compiles the project on the build service and stores the artifact locally.
   /// [bundle] returns the self-contained archive instead of a bare JAR.
   ///
