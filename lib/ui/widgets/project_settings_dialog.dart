@@ -1535,18 +1535,22 @@ class _VersionDetailDialog extends StatelessWidget {
   final ProjectVersion version;
   final ProjectVersion? previous;
 
-  List<String> get addedScenes =>
-      version.sceneNames
-          .where((name) =>
-              previous == null || !previous!.sceneNames.contains(name))
+  List<String> get addedScenes => version.sceneNames
+      .where((name) => previous == null || !previous!.sceneNames.contains(name))
+      .toList();
+
+  List<String> get removedScenes => previous == null
+      ? <String>[]
+      : previous!.sceneNames
+          .where((name) => !version.sceneNames.contains(name))
           .toList();
 
-  List<String> get removedScenes =>
-      previous == null
-          ? <String>[]
-          : previous!.sceneNames
-              .where((name) => !version.sceneNames.contains(name))
-              .toList();
+  String? get _changedFile {
+    final s = version.summary.trim();
+    const prefix = 'Updated file: ';
+    if (s.startsWith(prefix)) return s.substring(prefix.length).trim();
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1557,10 +1561,17 @@ class _VersionDetailDialog extends StatelessWidget {
         '${version.date.hour.toString().padLeft(2, '0')}'
         ':${version.date.minute.toString().padLeft(2, '0')}';
 
+    final changedFile = _changedFile;
+    final sceneDelta = previous == null ? null : version.scenesCount - previous!.scenesCount;
+    final filesDelta = previous == null ? null : version.filesCount - previous!.filesCount;
+    final hasSceneChanges = addedScenes.isNotEmpty || removedScenes.isNotEmpty;
+    final hasCountChanges = (sceneDelta != null && sceneDelta != 0) || (filesDelta != null && filesDelta != 0);
+    final hasAnyChange = changedFile != null || hasSceneChanges || hasCountChanges || version.summary.trim().isNotEmpty;
+
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 520),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -1572,107 +1583,138 @@ class _VersionDetailDialog extends StatelessWidget {
               onClose: () => Navigator.of(context).pop(),
             ),
             const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  _DetailRow(
-                    label: context.tr('Author'),
-                    value: version.author,
-                  ),
-                  _DetailRow(
-                    label: context.tr('Scenes'),
-                    value:
-                        '${version.scenesCount} (${version.filesCount} files)',
-                  ),
-                  if (version.summary.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 16),
-                    Text(context.tr('Notes'),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        )),
-                    const SizedBox(height: 6),
-                    Text(version.summary, style: theme.textTheme.bodyMedium),
-                  ],
-                  if (previous != null &&
-                      (addedScenes.isNotEmpty || removedScenes.isNotEmpty))
-                    ...<Widget>[
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _DetailRow(
+                      label: context.tr('Author'),
+                      value: version.author,
+                    ),
+                    _DetailRow(
+                      label: context.tr('Scenes'),
+                      value: '${version.scenesCount} (${version.filesCount} files)',
+                    ),
+                    if (version.summary.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 16),
-                      Text(
-                          context.tr('Changes compared to the previous version:'),
-                          style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      if (addedScenes.isNotEmpty) ...<Widget>[
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            const Icon(Icons.add_circle_outline,
-                                size: 16, color: Colors.green),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(context.tr('Added scenes:')),
-                                  const SizedBox(height: 4),
-                                  for (final name in addedScenes)
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                          bottom: 2),
-                                      child: Text('• $name'),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                      if (removedScenes.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            const Icon(Icons.remove_circle_outline,
-                                size: 16, color: Colors.orange),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(context.tr('Removed scenes:')),
-                                  const SizedBox(height: 4),
-                                  for (final name in removedScenes)
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                          bottom: 2),
-                                      child: Text('• $name'),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                      Text(context.tr('Notes'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          )),
+                      const SizedBox(height: 6),
+                      Text(version.summary, style: theme.textTheme.bodyMedium),
                     ],
-                  if (previous == null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 16),
-                      child: Text(
-                        context.tr('This is the first version of the project.'),
+                    const SizedBox(height: 16),
+                    Text(
+                      context.tr('What changed'),
+                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 8),
+                    if (changedFile != null)
+                      _ChangeRow(
+                        icon: Icons.description_outlined,
+                        color: theme.colorScheme.primary,
+                        title: context.tr('Changed file'),
+                        detail: changedFile,
+                      ),
+                    if (previous != null && !hasSceneChanges && !hasCountChanges && changedFile == null && version.summary.trim().isNotEmpty)
+                      _ChangeRow(
+                        icon: Icons.edit_outlined,
+                        color: theme.colorScheme.primary,
+                        title: context.tr('Change'),
+                        detail: version.summary.trim(),
+                      ),
+                    if (sceneDelta != null && sceneDelta != 0)
+                      _ChangeRow(
+                        icon: sceneDelta > 0 ? Icons.add_circle_outline : Icons.remove_circle_outline,
+                        color: sceneDelta > 0 ? Colors.green : Colors.orange,
+                        title: context.tr('Scenes count'),
+                        detail: '${sceneDelta > 0 ? '+' : ''}$sceneDelta (${previous!.scenesCount} → ${version.scenesCount})',
+                      ),
+                    if (filesDelta != null && filesDelta != 0)
+                      _ChangeRow(
+                        icon: filesDelta > 0 ? Icons.add_circle_outline : Icons.remove_circle_outline,
+                        color: filesDelta > 0 ? Colors.green : Colors.orange,
+                        title: context.tr('Files count'),
+                        detail: '${filesDelta > 0 ? '+' : ''}$filesDelta (${previous!.filesCount} → ${version.filesCount})',
+                      ),
+                    if (addedScenes.isNotEmpty)
+                      _ChangeRow(
+                        icon: Icons.add_circle_outline,
+                        color: Colors.green,
+                        title: context.tr('Added scenes:'),
+                        detail: addedScenes.join(', '),
+                      ),
+                    if (removedScenes.isNotEmpty)
+                      _ChangeRow(
+                        icon: Icons.remove_circle_outline,
+                        color: Colors.orange,
+                        title: context.tr('Removed scenes:'),
+                        detail: removedScenes.join(', '),
+                      ),
+                    if (!hasAnyChange)
+                      Text(
+                        previous == null
+                            ? context.tr('This is the first version of the project.')
+                            : context.tr('No specific changes recorded.'),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ChangeRow extends StatelessWidget {
+  const _ChangeRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.detail,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(title, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                SelectableText(
+                  detail,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontFamily: detail.contains('/') || detail.contains('\\') ? 'monospace' : null,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

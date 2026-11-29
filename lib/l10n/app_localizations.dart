@@ -404,6 +404,12 @@ class AppLocalizations {
     'Notes': 'Заметки',
     'Changes compared to the previous version:':
         'Изменения по сравнению с предыдущей версией:',
+    'What changed': 'Что изменилось',
+    'Changed file': 'Изменённый файл',
+    'Change': 'Изменение',
+    'Scenes count': 'Количество сцен',
+    'Files count': 'Количество файлов',
+    'No specific changes recorded.': 'Конкретных изменений не записано.',
     'Added scenes:': 'Добавленные сцены:',
     'Removed scenes:': 'Удалённые сцены:',
     'This is the first version of the project.': 'Это первая версия проекта.',
