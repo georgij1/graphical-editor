@@ -837,30 +837,61 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                               return Column(
                                 children: <Widget>[
                                   for (final p in pubs)
-                                    Container(
-                                      width: double.infinity,
-                                      margin: const EdgeInsets.only(bottom: 6),
-                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        color: theme.colorScheme.surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Row(
-                                        children: <Widget>[
-                                          Icon(Icons.cloud_done_outlined, size: 16, color: theme.colorScheme.primary),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              p.author.isEmpty ? context.tr('Unknown') : p.author,
-                                              style: theme.textTheme.bodyMedium,
-                                              overflow: TextOverflow.ellipsis,
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: () {
+                                        final versions = controller.history.versions;
+                                        final idx = versions.indexWhere((v) => v.revision == p.revision);
+                                        final version = idx >= 0 ? versions[idx] : null;
+                                        final previous = (idx >= 0 && idx + 1 < versions.length) ? versions[idx + 1] : null;
+                                        if (version != null) {
+                                          showDialog<void>(
+                                            context: context,
+                                            builder: (_) => _VersionDetailDialog(
+                                              version: version,
+                                              previous: previous,
+                                              controller: controller,
+                                              project: widget.project,
                                             ),
-                                          ),
-                                          Text(
-                                            '${p.date.toLocal().year}-${two(p.date.toLocal().month)}-${two(p.date.toLocal().day)} ${two(p.date.toLocal().hour)}:${two(p.date.toLocal().minute)}',
-                                            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                                          ),
-                                        ],
+                                          );
+                                        } else {
+                                          showDialog<void>(
+                                            context: context,
+                                            builder: (ctx) => AlertDialog(
+                                              title: Text(ctx.tr('Publication')),
+                                              content: Text(p.summary.isNotEmpty ? p.summary : ctx.tr('No specific changes recorded.')),
+                                              actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(ctx.tr('Close')))],
+                                            ),
+                                          );
+                                        }
+                                      },
+                                      child: Container(
+                                        width: double.infinity,
+                                        margin: const EdgeInsets.only(bottom: 6),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: theme.colorScheme.surfaceContainerHighest,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Row(
+                                          children: <Widget>[
+                                            Icon(Icons.cloud_done_outlined, size: 16, color: theme.colorScheme.primary),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                p.author.isEmpty ? context.tr('Unknown') : p.author,
+                                                style: theme.textTheme.bodyMedium,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${p.date.toLocal().year}-${two(p.date.toLocal().month)}-${two(p.date.toLocal().day)} ${two(p.date.toLocal().hour)}:${two(p.date.toLocal().minute)}',
+                                              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Icon(Icons.chevron_right, size: 16, color: theme.colorScheme.onSurfaceVariant),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                 ],
