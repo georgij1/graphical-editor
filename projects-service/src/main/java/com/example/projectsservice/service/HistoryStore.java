@@ -56,7 +56,7 @@ public class HistoryStore {
     }
 
     @Transactional
-    public Map<String, Object> createVersion(String projectId, String summary, int revision, int scenesCount, int filesCount, List<String> sceneNames, String author) {
+    public Map<String, Object> createVersion(String projectId, String summary, int revision, int scenesCount, int filesCount, List<String> sceneNames, String author, List<?> changes) {
         Map<String, Object> data = readData(projectId);
         List<Object> versions = new ArrayList<>((List<Object>) data.getOrDefault("versions", new ArrayList<>()));
         Map<String, Object> v = new java.util.HashMap<>();
@@ -67,6 +67,7 @@ public class HistoryStore {
         v.put("filesCount", filesCount);
         v.put("sceneNames", sceneNames == null ? List.of() : sceneNames);
         if (author != null && !author.isBlank()) v.put("author", author);
+        if (changes != null && !changes.isEmpty()) v.put("changes", changes);
         versions.add(0, v);
         data.put("versions", versions);
         save(projectId, data);

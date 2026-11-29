@@ -157,7 +157,7 @@ abstract class ApiClient {
   /// Releases a new version of the project.
   Future<ApiResult<ProjectHistory>> createProjectVersion(
       String token, String projectId, String summary, int revision,
-      {int scenesCount = 0, int filesCount = 0, List<String>? sceneNames});
+      {int scenesCount = 0, int filesCount = 0, List<String>? sceneNames, List<Map<String, dynamic>>? changes});
 
   /// Records the result of a build in the history of the project.
   Future<ApiResult<ProjectHistory>> recordProjectBuild(
@@ -614,16 +614,21 @@ class HttpApiClient implements ApiClient {
     int scenesCount = 0,
     int filesCount = 0,
     List<String>? sceneNames,
+    List<Map<String, dynamic>>? changes,
   }) async {
+    final body = <String, dynamic>{
+      'summary': summary,
+      'revision': revision,
+      'scenesCount': scenesCount,
+      'filesCount': filesCount,
+      'sceneNames': sceneNames,
+    };
+    if (changes != null && changes.isNotEmpty) {
+      body['changes'] = changes;
+    }
     final result = await _projectRequest(
         'POST', '/projects/$projectId/versions', token,
-        body: <String, dynamic>{
-          'summary': summary,
-          'revision': revision,
-          'scenesCount': scenesCount,
-          'filesCount': filesCount,
-          'sceneNames': sceneNames,
-        });
+        body: body);
     if (!result.isOk || result.value == null) {
       return ApiResult<ProjectHistory>.failure(result.status, result.message);
     }

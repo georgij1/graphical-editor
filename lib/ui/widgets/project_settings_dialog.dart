@@ -1524,6 +1524,174 @@ class _VersionLine extends StatelessWidget {
   }
 }
 
+enum _VDiffKind { equal, insert, delete }
+
+class _VDiffOp {
+  const _VDiffOp(this.kind, this.text, {this.oldLine, this.newLine});
+  final _VDiffKind kind;
+  final String text;
+  final int? oldLine;
+  final int? newLine;
+}
+
+List<_VDiffOp> _computeVersionLineDiff(String oldText, String newText) {
+  List<String> splitLines(String s) {
+    if (s.isEmpty) return const <String>[];
+    final normalized = s.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final parts = normalized.split('\n');
+    if (normalized.endsWith('\n') && parts.isNotEmpty) {
+      return parts.sublist(0, parts.length - 1);
+    }
+    return parts;
+  }
+  final a = splitLines(oldText);
+  final b = splitLines(newText);
+  final n = a.length;
+  final m = b.length;
+  final dp = List<List<int>>.generate(n + 1, (_) => List<int>.filled(m + 1, 0));
+  for (int i = n - 1; i >= 0; i--) {
+    for (int j = m - 1; j >= 0; j--) {
+      if (a[i] == b[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+  }
+  final ops = <_VDiffOp>[];
+  int i = 0, j = 0, oldLine = 1, newLine = 1;
+  while (i < n && j < m) {
+    if (a[i] == b[j]) {
+      ops.add(_VDiffOp(_VDiffKind.equal, a[i], oldLine: oldLine, newLine: newLine));
+      i++; j++; oldLine++; newLine++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.add(_VDiffOp(_VDiffKind.delete, a[i], oldLine: oldLine));
+      i++; oldLine++;
+    } else {
+      ops.add(_VDiffOp(_VDiffKind.insert, b[j], newLine: newLine));
+      j++; newLine++;
+    }
+  }
+  while (i < n) {
+    ops.add(_VDiffOp(_VDiffKind.delete, a[i], oldLine: oldLine));
+    i++; oldLine++;
+  }
+  while (j < m) {
+    ops.add(_VDiffOp(_VDiffKind.insert, b[j], newLine: newLine));
+    j++; newLine++;
+  }
+  return ops;
+}
+
+class _VersionFileDiff extends StatelessWidget {
+  const _VersionFileDiff({required this.path, required this.before, required this.after});
+  final String path;
+  final String before;
+  final String after;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ops = _computeVersionLineDiff(before, after);
+    final hasChanges = ops.any((o) => o.kind != _VDiffKind.equal);
+    const contextLines = 2;
+    final show = List<bool>.filled(ops.length, false);
+    for (int i = 0; i < ops.length; i++) {
+      if (ops[i].kind == _VDiffKind.equal) continue;
+      final start = (i - contextLines) < 0 ? 0 : i - contextLines;
+      final end = (i + contextLines) >= ops.length ? ops.length - 1 : i + contextLines;
+      for (int j = start; j <= end; j++) {
+        show[j] = true;
+      }
+    }
+    final rows = <Widget>[];
+    bool inGap = false;
+    for (int i = 0; i < ops.length; i++) {
+      if (!show[i]) { inGap = true; continue; }
+      if (inGap && rows.isNotEmpty) {
+        rows.add(Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text('...', style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onSurfaceVariant)),
+        ));
+      }
+      inGap = false;
+      final op = ops[i];
+      Color? bg;
+      Color fg = theme.colorScheme.onSurface;
+      String prefix = ' ';
+      Color prefixColor = theme.colorScheme.onSurfaceVariant;
+      if (op.kind == _VDiffKind.insert) {
+        bg = Colors.green.withValues(alpha: 0.10);
+        fg = Colors.green.shade800;
+        prefix = '+';
+        prefixColor = Colors.green.shade800;
+      } else if (op.kind == _VDiffKind.delete) {
+        bg = theme.colorScheme.error.withValues(alpha: 0.08);
+        fg = theme.colorScheme.error;
+        prefix = '-';
+        prefixColor = theme.colorScheme.error;
+      }
+      rows.add(Container(
+        width: double.infinity,
+        color: bg,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(width: 34, child: Text(op.oldLine?.toString() ?? '', textAlign: TextAlign.right, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onSurfaceVariant, fontSize: 11))),
+            const SizedBox(width: 6),
+            SizedBox(width: 34, child: Text(op.newLine?.toString() ?? '', textAlign: TextAlign.right, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onSurfaceVariant, fontSize: 11))),
+            const SizedBox(width: 8),
+            Text(prefix, style: TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, color: prefixColor, fontSize: 12.5)),
+            const SizedBox(width: 6),
+            Expanded(child: SelectableText(op.text.isEmpty ? ' ' : op.text, style: TextStyle(fontFamily: 'monospace', fontSize: 12.5, color: fg, height: 1.35))),
+          ],
+        ),
+      ));
+    }
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            color: theme.colorScheme.surfaceContainerHighest,
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.difference_outlined, size: 15, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(child: Text(path, style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', fontWeight: FontWeight.w600))),
+              ],
+            ),
+          ),
+          if (!hasChanges)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Text(context.tr('No file content changes.'), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 480),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Detail modal of a released version: what changed compared to the previous
 /// version.
 class _VersionDetailDialog extends StatelessWidget {
@@ -1566,12 +1734,13 @@ class _VersionDetailDialog extends StatelessWidget {
     final filesDelta = previous == null ? null : version.filesCount - previous!.filesCount;
     final hasSceneChanges = addedScenes.isNotEmpty || removedScenes.isNotEmpty;
     final hasCountChanges = (sceneDelta != null && sceneDelta != 0) || (filesDelta != null && filesDelta != 0);
-    final hasAnyChange = changedFile != null || hasSceneChanges || hasCountChanges || version.summary.trim().isNotEmpty;
+    final hasFileDiffs = version.changes.isNotEmpty;
+    final hasAnyChange = changedFile != null || hasSceneChanges || hasCountChanges || version.summary.trim().isNotEmpty || hasFileDiffs;
 
     return Dialog(
       insetPadding: const EdgeInsets.all(20),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
+        constraints: const BoxConstraints(maxWidth: 760),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -1655,6 +1824,20 @@ class _VersionDetailDialog extends StatelessWidget {
                         title: context.tr('Removed scenes:'),
                         detail: removedScenes.join(', '),
                       ),
+                    if (hasFileDiffs) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Text(
+                        context.tr('File diff'),
+                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 8),
+                      for (final change in version.changes)
+                        _VersionFileDiff(
+                          path: change.path,
+                          before: change.before,
+                          after: change.after,
+                        ),
+                    ],
                     if (!hasAnyChange)
                       Text(
                         previous == null

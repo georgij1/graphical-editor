@@ -404,6 +404,8 @@ class AppLocalizations {
     'Notes': 'Заметки',
     'Changes compared to the previous version:':
         'Изменения по сравнению с предыдущей версией:',
+    'File diff': 'Diff файла',
+    'No file content changes.': 'Нет изменений в содержимом файла.',
     'What changed': 'Что изменилось',
     'Changed file': 'Изменённый файл',
     'Change': 'Изменение',

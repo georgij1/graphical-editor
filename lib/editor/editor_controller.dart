@@ -93,6 +93,7 @@ class EditorController extends ChangeNotifier {
   Future<void> _persistChain = Future.value();
   int _persistGeneration = 0;
   DateTime? _lastHistoryAt;
+  final Map<String, String> _historyFileSnapshots = <String, String>{};
   int _idCounter = 0;
 
   // ------------------------------------------------------------------------ auth
@@ -4106,6 +4107,19 @@ class EditorController extends ChangeNotifier {
     return history;
   }
 
+  String? _historyContentForPath(Project project, String path) {
+    if (path.isEmpty) return null;
+    final open = _openSource;
+    if (open != null && open.path == path) return open.content;
+    final override = project.sourceOverrides[path];
+    if (override != null) return override;
+    for (final scene in project.scenes) {
+      final fxmlPath = 'src/main/resources/${scene.name}.fxml';
+      if (fxmlPath == path || scene.name == path) return scene.fxml;
+    }
+    return null;
+  }
+
   Future<void> _recordFileChangeHistory(Project project, {bool force = false}) async {
     final token = _token;
     if (token == null || project.id.isEmpty) return;
@@ -4117,6 +4131,29 @@ class EditorController extends ChangeNotifier {
     final summary = open != null && open.isNotEmpty
         ? 'Updated file: $open'
         : 'Updated project files';
+
+    final changes = <Map<String, dynamic>>[];
+    if (open != null && open.isNotEmpty) {
+      final after = _historyContentForPath(project, open) ?? '';
+      final before = _historyFileSnapshots[open] ?? '';
+      const maxChars = 120000;
+      final beforeCapped = before.length > maxChars ? before.substring(before.length - maxChars) : before;
+      final afterCapped = after.length > maxChars ? after.substring(after.length - maxChars) : after;
+      if (force || beforeCapped != afterCapped) {
+        changes.add(<String, dynamic>{
+          'path': open,
+          'before': beforeCapped,
+          'after': afterCapped,
+        });
+      }
+      _historyFileSnapshots[open] = after;
+    }
+
+    if (!force && changes.isEmpty && open != null && open.isNotEmpty) {
+      _lastHistoryAt = now;
+      return;
+    }
+
     final result = await _api.createProjectVersion(
       token,
       project.id,
@@ -4125,6 +4162,7 @@ class EditorController extends ChangeNotifier {
       scenesCount: project.scenes.length,
       filesCount: project.scenes.length + project.sourceOverrides.length,
       sceneNames: project.scenes.map((scene) => scene.name).toList(),
+      changes: changes.isEmpty ? null : changes,
     );
     if (result.isOk && result.value != null) {
       _lastHistoryAt = now;

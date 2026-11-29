@@ -15,7 +15,9 @@ class ProjectVersion {
     this.scenesCount = 0,
     this.filesCount = 0,
     List<String>? sceneNames,
-  })  : sceneNames = sceneNames ?? <String>[];
+    List<FileChangeRecord>? changes,
+  })  : sceneNames = sceneNames ?? <String>[],
+        changes = changes ?? <FileChangeRecord>[];
 
   /// The revision of the project the version was made of.
   final int revision;
@@ -36,6 +38,9 @@ class ProjectVersion {
   /// Names of the scenes of the release, in the order of creation.
   final List<String> sceneNames;
 
+  /// File-level changes captured for this version.
+  final List<FileChangeRecord> changes;
+
   factory ProjectVersion.fromJson(Map<String, dynamic> json) => ProjectVersion(
         revision: (json['revision'] as num?)?.toInt() ?? 0,
         date: DateTime.tryParse(json['date'] as String? ?? '')?.toUtc() ??
@@ -48,7 +53,51 @@ class ProjectVersion {
           for (final name in (json['sceneNames'] as List? ?? <String>[]))
             name as String? ?? '',
         ],
+        changes: [
+          for (final c in (json['changes'] as List? ?? []))
+            if (c is Map<String, dynamic>)
+              FileChangeRecord.fromJson(c)
+            else if (c is Map)
+              FileChangeRecord.fromJson(Map<String, dynamic>.from(c)),
+        ],
       );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'revision': revision,
+        'date': date.toIso8601String(),
+        'author': author,
+        'summary': summary,
+        'scenesCount': scenesCount,
+        'filesCount': filesCount,
+        'sceneNames': sceneNames,
+        if (changes.isNotEmpty)
+          'changes': [for (final c in changes) c.toJson()],
+      };
+}
+
+/// A file change captured in a project version.
+class FileChangeRecord {
+  const FileChangeRecord({
+    required this.path,
+    this.before = '',
+    this.after = '',
+  });
+
+  final String path;
+  final String before;
+  final String after;
+
+  factory FileChangeRecord.fromJson(Map<String, dynamic> json) => FileChangeRecord(
+        path: (json['path'] as String?) ?? '',
+        before: (json['before'] as String?) ?? '',
+        after: (json['after'] as String?) ?? '',
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'path': path,
+        'before': before,
+        'after': after,
+      };
 }
 
 /// The result of a build of a version.

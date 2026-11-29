@@ -80,8 +80,10 @@ public class HistoryController {
         if (sn instanceof List) {
             for (Object o : (List<?>) sn) sceneNames.add(String.valueOf(o));
         }
+        Object changesRaw = body.get("changes");
+        List<?> changes = changesRaw instanceof List ? (List<?>) changesRaw : List.of();
         String author = jwt.email(claims);
-        return ResponseEntity.ok(history.createVersion(id, summary, revision, scenesCount, filesCount, sceneNames, author));
+        return ResponseEntity.ok(history.createVersion(id, summary, revision, scenesCount, filesCount, sceneNames, author, changes));
     }
 
     @PostMapping("/projects/{id}/builds")
