@@ -103,7 +103,13 @@ public class HistoryStore {
         publications.removeIf(p -> {
             if (!(p instanceof Map)) return false;
             Map<?, ?> m = (Map<?, ?>) p;
-            boolean dateMatch = date == null || date.isBlank() || String.valueOf(m.get("date")).equals(date);
+            String storedDate = String.valueOf(m.get("date"));
+            boolean dateMatch = date == null || date.isBlank() || storedDate.equals(date);
+            if (!dateMatch) {
+                try {
+                    dateMatch = java.time.Instant.parse(storedDate).equals(java.time.Instant.parse(date));
+                } catch (Exception ignored) {}
+            }
             boolean revMatch = revision == null || String.valueOf(m.get("revision")).equals(String.valueOf(revision));
             return dateMatch && revMatch;
         });
