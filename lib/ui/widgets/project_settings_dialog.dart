@@ -742,8 +742,11 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                             listenable: controller,
                             builder: (context, _) {
                               final history = controller.history;
-                              if (history.versions.isEmpty &&
-                                  history.builds.isEmpty) {
+                              final myEmail = controller.userEmail?.toLowerCase().trim() ?? '';
+                              final myVersions = history.versions
+                                  .where((v) => myEmail.isEmpty || v.author.toLowerCase().trim() == myEmail)
+                                  .toList();
+                              if (myVersions.isEmpty && history.builds.isEmpty) {
                                 return Text(
                                   context.tr(
                                       'The project has no versions yet: build it to release the first one.'),
@@ -753,8 +756,7 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                   ),
                                 );
                               }
-                              final versions =
-                                  history.versions.take(5).toList();
+                              final versions = myVersions.take(5).toList();
                               return Column(
                                 crossAxisAlignment:
                                     CrossAxisAlignment.stretch,
