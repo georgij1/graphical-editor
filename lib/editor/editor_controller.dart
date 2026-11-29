@@ -4134,6 +4134,23 @@ class EditorController extends ChangeNotifier {
     return history;
   }
 
+  Future<bool> deleteProjectPublication(Project project, PublicationRecord publication) async {
+    final token = _token;
+    if (token == null) return false;
+    final result = await _api.deleteProjectPublication(
+      token,
+      project.id,
+      date: publication.date.toUtc().toIso8601String(),
+      revision: publication.revision,
+    );
+    if (!result.isOk || result.value == null) return false;
+    if (history.projectId == project.id) {
+      history = result.value!;
+      notifyListeners();
+    }
+    return true;
+  }
+
   String? _historyContentForPath(Project project, String path) {
     if (path.isEmpty) return null;
     final open = _openSource;

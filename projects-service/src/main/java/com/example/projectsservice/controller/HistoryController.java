@@ -117,4 +117,17 @@ public class HistoryController {
         if (!publication.containsKey("author")) publication.put("author", jwt.email(claims));
         return ResponseEntity.ok(history.recordPublication(id, publication));
     }
+
+    @DeleteMapping("/projects/{id}/publications")
+    @Operation(summary = "Delete a publication")
+    public ResponseEntity<?> deletePublication(@RequestHeader("Authorization") String auth, @PathVariable String id, @RequestParam(required = false) String date, @RequestParam(required = false) Integer revision) {
+        var claims = auth(auth);
+        if (claims == null) return ResponseEntity.status(401).body(Map.of("error", "Not authenticated."));
+        SharedProject project = projects.find(id);
+        if (project == null) return ResponseEntity.status(404).body(Map.of("error", "Project not found."));
+        if (!project.canEdit(jwt.userId(claims), jwt.email(claims))) {
+            return ResponseEntity.status(403).body(Map.of("error", "You cannot change this project."));
+        }
+        return ResponseEntity.ok(history.deletePublication(id, date, revision));
+    }
 }

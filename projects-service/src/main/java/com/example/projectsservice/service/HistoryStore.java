@@ -96,6 +96,22 @@ public class HistoryStore {
     }
 
     @Transactional
+    public Map<String, Object> deletePublication(String projectId, String date, Integer revision) {
+        Map<String, Object> data = readData(projectId);
+        List<Object> publications = new ArrayList<>((List<Object>) data.getOrDefault("publications", new ArrayList<>()));
+        publications.removeIf(p -> {
+            if (!(p instanceof Map)) return false;
+            Map<?, ?> m = (Map<?, ?>) p;
+            boolean dateMatch = date == null || date.isBlank() || String.valueOf(m.get("date")).equals(date);
+            boolean revMatch = revision == null || String.valueOf(m.get("revision")).equals(String.valueOf(revision));
+            return dateMatch && revMatch;
+        });
+        data.put("publications", publications);
+        save(projectId, data);
+        return data;
+    }
+
+    @Transactional
     public Map<String, Object> recordCheck(String projectId, Map<String, Object> check) {
         Map<String, Object> data = readData(projectId);
         List<Object> checks = new ArrayList<>((List<Object>) data.getOrDefault("checks", new ArrayList<>()));

@@ -1839,6 +1839,31 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
     ));
   }
 
+  Future<void> _deletePublication() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Delete publication')),
+        content: Text(ctx.tr('Delete this publication from history?')),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(ctx.tr('Cancel'))),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(ctx.tr('Delete'))),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _busy = true);
+    final ok = await widget.controller.deleteProjectPublication(widget.project, widget.publication);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.tr('Publication deleted.'))));
+    } else {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.tr('Could not delete publication.'))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -1904,6 +1929,12 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
                     onPressed: _busy ? null : _downloadSources,
                     icon: const Icon(Icons.download_outlined, size: 18),
                     label: Text(context.tr('Download project sources')),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _deletePublication,
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                    label: Text(context.tr('Delete publication')),
                   ),
                   FilledButton.icon(
                     onPressed: _busy ? null : _export,

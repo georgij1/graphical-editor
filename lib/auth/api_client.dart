@@ -171,6 +171,10 @@ abstract class ApiClient {
   Future<ApiResult<ProjectHistory>> recordProjectPublication(
       String token, String projectId, {int revision = 0, String summary = ''});
 
+  /// Deletes a publication event from project history.
+  Future<ApiResult<ProjectHistory>> deleteProjectPublication(
+      String token, String projectId, {required String date, required int revision});
+
   /// File check/compilation history for a project file.
   Future<ApiResult<List<FileCheckRecord>>> getFileCheckHistory(
       String token, String projectId, {required String file, int limit = 50});
@@ -682,6 +686,18 @@ class HttpApiClient implements ApiClient {
     final result = await _projectRequest(
         'POST', '/projects/$projectId/publications', token,
         body: <String, dynamic>{'revision': revision, 'summary': summary});
+    if (!result.isOk || result.value == null) {
+      return ApiResult<ProjectHistory>.failure(result.status, result.message);
+    }
+    return ApiResult<ProjectHistory>.ok(
+        ProjectHistory.fromJson(result.value!));
+  }
+
+  @override
+  Future<ApiResult<ProjectHistory>> deleteProjectPublication(
+      String token, String projectId, {required String date, required int revision}) async {
+    final qp = Uri(queryParameters: <String, String>{'date': date, 'revision': '$revision'}).query;
+    final result = await _projectRequest('DELETE', '/projects/$projectId/publications?$qp', token);
     if (!result.isOk || result.value == null) {
       return ApiResult<ProjectHistory>.failure(result.status, result.message);
     }
