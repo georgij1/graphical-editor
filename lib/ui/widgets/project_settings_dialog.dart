@@ -841,35 +841,17 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                                       borderRadius: BorderRadius.circular(8),
                                       onTap: () {
                                         final versions = controller.history.versions;
-                                        final idx = versions.indexWhere((v) => v.revision == p.revision);
-                                        final version = idx >= 0 ? versions[idx] : null;
                                         final pubIdx = pubs.indexOf(p);
-                                        ProjectVersion? previous;
-                                        if (pubIdx >= 0 && pubIdx + 1 < pubs.length) {
-                                          final prevPubRev = pubs[pubIdx + 1].revision;
-                                          previous = versions.cast<ProjectVersion?>().firstWhere((v) => v!.revision == prevPubRev, orElse: () => null);
+                                        final prevPubRev = (pubIdx >= 0 && pubIdx + 1 < pubs.length) ? pubs[pubIdx + 1].revision : -1;
+                                        final relevant = versions.where((v) => v.revision > prevPubRev && v.revision <= p.revision).toList();
+                                        if (relevant.isEmpty) {
+                                          final exact = versions.cast<ProjectVersion?>().firstWhere((v) => v!.revision == p.revision, orElse: () => null);
+                                          if (exact != null) relevant.add(exact);
                                         }
-                                        previous ??= (idx >= 0 && idx + 1 < versions.length) ? versions[idx + 1] : null;
-                                        if (version != null) {
-                                          showDialog<void>(
-                                            context: context,
-                                            builder: (_) => _VersionDetailDialog(
-                                              version: version,
-                                              previous: previous,
-                                              controller: controller,
-                                              project: widget.project,
-                                            ),
-                                          );
-                                        } else {
-                                          showDialog<void>(
-                                            context: context,
-                                            builder: (ctx) => AlertDialog(
-                                              title: Text(ctx.tr('Publication')),
-                                              content: Text(p.summary.isNotEmpty ? p.summary : ctx.tr('No specific changes recorded.')),
-                                              actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: Text(ctx.tr('Close')))],
-                                            ),
-                                          );
-                                        }
+                                        showDialog<void>(
+                                          context: context,
+                                          builder: (_) => _PublicationDetailDialog(publication: p, versions: relevant),
+                                        );
                                       },
                                       child: Container(
                                         width: double.infinity,
@@ -1784,6 +1766,75 @@ class _VersionFileDiff extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _PublicationDetailDialog extends StatelessWidget {
+  const _PublicationDetailDialog({
+    required this.publication,
+    required this.versions,
+  });
+
+  final PublicationRecord publication;
+  final List<ProjectVersion> versions;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final date = publication.date.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final dateStr = '${date.year}-${two(date.month)}-${two(date.day)} ${two(date.hour)}:${two(date.minute)}';
+    final allChanges = <FileChangeRecord>[
+      for (final v in versions) ...v.changes,
+    ];
+    return Dialog(
+      insetPadding: const EdgeInsets.all(20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _DialogHeader(
+              title: context.tr('Publication'),
+              subtitle: dateStr,
+              icon: Icons.cloud_done_outlined,
+              color: theme.colorScheme.primary,
+              onClose: () => Navigator.of(context).pop(),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _DetailRow(label: context.tr('Author'), value: publication.author.isEmpty ? context.tr('Unknown') : publication.author),
+                    if (publication.summary.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(publication.summary, style: theme.textTheme.bodyMedium),
+                    ],
+                    const SizedBox(height: 16),
+                    Text(context.tr('What changed'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 8),
+                    if (allChanges.isEmpty && versions.isEmpty)
+                      Text(context.tr('No specific changes recorded.'), style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant))
+                    else if (allChanges.isEmpty)
+                      for (final v in versions)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(v.summary.isEmpty ? context.tr('No specific changes recorded.') : v.summary, style: theme.textTheme.bodyMedium),
+                        )
+                    else
+                      for (final c in allChanges)
+                        _VersionFileDiff(path: c.path, before: c.before, after: c.after),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
