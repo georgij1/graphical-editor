@@ -149,6 +149,16 @@ public class BuildService {
         return buffer.toByteArray();
     }
 
+    private static void setHidden(ZipEntry entry, boolean directory) {
+        try {
+            int attr = directory ? 0x12 : 0x02; // DOS hidden (+ directory)
+            var m = ZipEntry.class.getMethod("setExternalFileAttributes", int.class);
+            m.invoke(entry, attr);
+        } catch (Exception ignored) {
+            // best-effort; attribute may not be supported on all runtimes
+        }
+    }
+
     private byte[] bundleWindowsExe(Path work, Path jar, String mainClass) throws IOException {
         Path exe = work.resolve("app.exe");
         boolean exeBuilt = false;
@@ -184,27 +194,44 @@ public class BuildService {
 
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
-            zip.putNextEntry(new ZipEntry("app.jar"));
+            ZipEntry jarEntry = new ZipEntry("app.jar");
+            setHidden(jarEntry, false);
+            zip.putNextEntry(jarEntry);
             Files.copy(jar, zip);
             zip.closeEntry();
+
             if (exeBuilt) {
-                zip.putNextEntry(new ZipEntry("app.exe"));
+                ZipEntry exeEntry = new ZipEntry("app.exe");
+                zip.putNextEntry(exeEntry);
                 Files.copy(exe, zip);
                 zip.closeEntry();
             }
+
+            ZipEntry libDir = new ZipEntry("lib/");
+            setHidden(libDir, true);
+            zip.putNextEntry(libDir);
+            zip.closeEntry();
             try (var jars = Files.list(javafxLib)) {
                 for (Path sdk : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
-                    zip.putNextEntry(new ZipEntry("lib/" + sdk.getFileName()));
+                    ZipEntry sdkEntry = new ZipEntry("lib/" + sdk.getFileName());
+                    setHidden(sdkEntry, false);
+                    zip.putNextEntry(sdkEntry);
                     Files.copy(sdk, zip);
                     zip.closeEntry();
                 }
             }
-            zip.putNextEntry(new ZipEntry("run.bat"));
+
+            ZipEntry bat = new ZipEntry("run.bat");
+            setHidden(bat, exeBuilt);
+            zip.putNextEntry(bat);
             zip.write(("@echo off\r\nrem Runs the packaged application. Requires a JDK 21+ on PATH.\r\n"
                     + (exeBuilt ? "\"%~dp0app.exe\" %*\r\n" : "java -cp \"%~dp0app.jar;%~dp0lib\\*\" " + mainClass + " %*\r\n"))
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
-            zip.putNextEntry(new ZipEntry("README.txt"));
+
+            ZipEntry readme = new ZipEntry("README.txt");
+            setHidden(readme, exeBuilt);
+            zip.putNextEntry(readme);
             zip.write((mainClass + "\n\nWindows kiosk bundle. Run app.exe (if present) or run.bat.\nRequires JDK 21+ on PATH.\n").getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
