@@ -26,6 +26,7 @@ class _ExportDialogState extends State<ExportDialog> {
   BuildTool _buildTool = BuildTool.maven;
   bool _includeJavaSources = true;
   bool _kioskMode = false;
+  ExportTargetPlatform _targetPlatform = ExportTargetPlatform.windows;
 
   @override
   Widget build(BuildContext context) {
@@ -122,6 +123,26 @@ class _ExportDialogState extends State<ExportDialog> {
                   style: theme.textTheme.bodySmall,
                 ),
               ),
+              if (_kioskMode) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(context.tr('Where will the application be used?'),
+                    style: theme.textTheme.titleSmall),
+                const SizedBox(height: 8),
+                _FormatTile(
+                  icon: Icons.desktop_windows_outlined,
+                  title: 'Windows',
+                  subtitle: '.exe',
+                  selected: _targetPlatform == ExportTargetPlatform.windows,
+                  onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.windows),
+                ),
+                _FormatTile(
+                  icon: Icons.terminal_outlined,
+                  title: 'Linux',
+                  subtitle: context.tr('Executable bundle'),
+                  selected: _targetPlatform == ExportTargetPlatform.linux,
+                  onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.linux),
+                ),
+              ],
             ],
           ),
         ),
@@ -134,10 +155,15 @@ class _ExportDialogState extends State<ExportDialog> {
         FilledButton.icon(
           onPressed: () => Navigator.of(context).pop(
             ExportOptions(
-              format: _format,
+              format: _kioskMode
+                  ? (_targetPlatform == ExportTargetPlatform.windows
+                      ? ExportArchiveFormat.zip
+                      : ExportArchiveFormat.tarGz)
+                  : _format,
               includeJavaSources: _includeJavaSources,
               buildTool: _buildTool,
               kioskMode: _kioskMode,
+              targetPlatform: _kioskMode ? _targetPlatform : null,
             ),
           ),
           icon: const Icon(Icons.download_outlined, size: 18),

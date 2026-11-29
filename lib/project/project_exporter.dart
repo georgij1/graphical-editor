@@ -20,6 +20,8 @@ enum ExportArchiveFormat {
       this == ExportArchiveFormat.zip ? 'application/zip' : 'application/gzip';
 }
 
+enum ExportTargetPlatform { windows, linux }
+
 /// Everything the export dialog collects.
 class ExportOptions {
   const ExportOptions({
@@ -27,6 +29,7 @@ class ExportOptions {
     this.includeJavaSources = true,
     this.buildTool = BuildTool.maven,
     this.kioskMode = false,
+    this.targetPlatform,
   });
 
   final ExportArchiveFormat format;
@@ -38,6 +41,9 @@ class ExportOptions {
   /// When true the generated launcher starts the stage in full-screen
   /// undecorated kiosk mode (no title bar, no taskbar, ESC disabled).
   final bool kioskMode;
+
+  /// Target OS for kiosk/platform-specific export.
+  final ExportTargetPlatform? targetPlatform;
 }
 
 /// Packs a project into a downloadable archive laid out like the real

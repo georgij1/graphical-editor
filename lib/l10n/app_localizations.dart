@@ -310,6 +310,8 @@ class AppLocalizations {
         'Проблем не обнаружено. Проект выглядит здоровым.',
     'Add the generated Java files to the archive.':
         'Добавить сгенерированные Java-файлы в архив.',
+    'Where will the application be used?': 'Где будет использоваться приложение?',
+    'Executable bundle': 'Исполняемый пакет',
     'Kiosk mode': 'Режим киоска',
     'Start full-screen without a title bar. ESC is disabled.':
         'Запуск на весь экран без заголовка. ESC отключён.',

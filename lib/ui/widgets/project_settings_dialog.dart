@@ -281,7 +281,17 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
           return;
         }
 
-        final ok = await controller.exportProject(widget.project, options);
+        bool ok;
+        if (options.kioskMode) {
+          ok = await controller.buildProject(
+            widget.project,
+            bundle: true,
+            options: options,
+            targetPlatform: options.targetPlatform,
+          );
+        } else {
+          ok = await controller.exportProject(widget.project, options);
+        }
         if (!mounted) return;
         _say(
           ok ? context.tr('Project exported.') : context.tr('Export failed.'),
@@ -1795,7 +1805,21 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
     if (options == null) return;
     if (!mounted) return;
     setState(() => _busy = true);
-    final result = await widget.controller.exportProject(widget.project, options);
+    bool result = false;
+    try {
+      if (options.kioskMode) {
+        result = await widget.controller.buildProject(
+          widget.project,
+          bundle: true,
+          options: options,
+          targetPlatform: options.targetPlatform,
+        );
+      } else {
+        result = await widget.controller.exportProject(widget.project, options);
+      }
+    } catch (_) {
+      result = false;
+    }
     if (!mounted) return;
     setState(() => _busy = false);
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(

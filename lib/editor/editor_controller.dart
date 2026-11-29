@@ -4068,6 +4068,7 @@ class EditorController extends ChangeNotifier {
     required bool bundle,
     ExportOptions options = const ExportOptions(),
     String releaseNotes = '',
+    ExportTargetPlatform? targetPlatform,
   }) async {
     // The history of the releases lives on the server, so the project is
     // published before the build. When that is not possible (nobody is signed
@@ -4083,9 +4084,10 @@ class EditorController extends ChangeNotifier {
         archive,
         bundle: bundle,
       );
-      final extension = artifact.fileName.contains('.') && bundle
-          ? 'zip'
-          : 'jar';
+      final ext = artifact.fileName.contains('.') && bundle ? 'zip' : 'jar';
+      final outName = targetPlatform == null
+          ? '${project.name}.$ext'
+          : '${project.name}-${targetPlatform.name}-kiosk.$ext';
       await _recordBuild(
         project,
         version: version ?? project.revision,
@@ -4096,9 +4098,9 @@ class EditorController extends ChangeNotifier {
       );
       return await _fileService.saveBytes(
         artifact.bytes,
-        '${project.name}.$extension',
+        outName,
         dialogTitle: 'Build project',
-        allowedExtensions: <String>[extension],
+        allowedExtensions: <String>[ext],
         mimeType: bundle ? 'application/zip' : 'application/java-archive',
       );
     } catch (error) {
