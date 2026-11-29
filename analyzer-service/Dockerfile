@@ -29,7 +29,7 @@ RUN set -eux; \
       apt-get update && apt-get install -y --no-install-recommends bash maven unzip && rm -rf /var/lib/apt/lists/*; \
     fi; \
     curl -fsSL -o /tmp/launch4j.tgz "https://downloads.sourceforge.net/project/launch4j/launch4j-3/3.50/launch4j-3.50-linux-x64.tgz" || true; \
-    if [ -f /tmp/launch4j.tgz ]; then mkdir -p /opt/launch4j && tar -xzf /tmp/launch4j.tgz -C /opt/launch4j --strip-components=1 || true; rm -f /tmp/launch4j.tgz; fi
+    if [ -f /tmp/launch4j.tgz ]; then mkdir -p /opt/launch4j && tar -xzf /tmp/launch4j.tgz -C /opt/launch4j --strip-components=1 || true; rm -f /tmp/launch4j.tgz; sed -i 's/\r$//' /opt/launch4j/launch4jc /opt/launch4j/launch4j || true; chmod +x /opt/launch4j/launch4jc /opt/launch4j/launch4j || true; fi
 
 COPY --from=build /app/build/libs/analyzer-service-*.jar /app/app.jar
 
