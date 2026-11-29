@@ -31,9 +31,9 @@ class _ExportDialogState extends State<ExportDialog> {
     return AlertDialog(
       title: Row(
         children: <Widget>[
-          const Icon(Icons.archive_outlined),
+          const Icon(Icons.download_outlined),
           const SizedBox(width: 10),
-          Text(context.tr('Export project')),
+          Text(context.tr('Download build')),
         ],
       ),
       content: SizedBox(
