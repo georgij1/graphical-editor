@@ -22,7 +22,6 @@ class ExportDialog extends StatefulWidget {
 }
 
 class _ExportDialogState extends State<ExportDialog> {
-  bool _kioskMode = true;
   ExportTargetPlatform _targetPlatform = ExportTargetPlatform.windows;
 
   @override
@@ -42,40 +41,25 @@ class _ExportDialogState extends State<ExportDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            CheckboxListTile(
-              value: _kioskMode,
-              onChanged: (value) => setState(() => _kioskMode = value ?? true),
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              dense: true,
-              title: Text(context.tr('Kiosk mode')),
-              subtitle: Text(
-                context.tr('Start full-screen without a title bar. ESC is disabled.'),
-                style: theme.textTheme.bodySmall,
-              ),
+            Text(
+              context.tr('Where will the application be used?'),
+              style: theme.textTheme.titleSmall,
             ),
-            if (_kioskMode) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                context.tr('Where will the application be used?'),
-                style: theme.textTheme.titleSmall,
-              ),
-              const SizedBox(height: 8),
-              _FormatTile(
-                icon: Icons.desktop_windows_outlined,
-                title: 'Windows',
-                subtitle: '.exe',
-                selected: _targetPlatform == ExportTargetPlatform.windows,
-                onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.windows),
-              ),
-              _FormatTile(
-                icon: Icons.terminal_outlined,
-                title: 'Linux',
-                subtitle: context.tr('Executable bundle'),
-                selected: _targetPlatform == ExportTargetPlatform.linux,
-                onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.linux),
-              ),
-            ],
+            const SizedBox(height: 8),
+            _FormatTile(
+              icon: Icons.desktop_windows_outlined,
+              title: 'Windows',
+              subtitle: '.exe',
+              selected: _targetPlatform == ExportTargetPlatform.windows,
+              onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.windows),
+            ),
+            _FormatTile(
+              icon: Icons.terminal_outlined,
+              title: 'Linux',
+              subtitle: context.tr('Executable bundle'),
+              selected: _targetPlatform == ExportTargetPlatform.linux,
+              onTap: () => setState(() => _targetPlatform = ExportTargetPlatform.linux),
+            ),
           ],
         ),
       ),
@@ -87,15 +71,13 @@ class _ExportDialogState extends State<ExportDialog> {
         FilledButton.icon(
           onPressed: () => Navigator.of(context).pop(
             ExportOptions(
-              format: _kioskMode
-                  ? (_targetPlatform == ExportTargetPlatform.windows
-                      ? ExportArchiveFormat.zip
-                      : ExportArchiveFormat.tarGz)
-                  : ExportArchiveFormat.zip,
+              format: _targetPlatform == ExportTargetPlatform.windows
+                  ? ExportArchiveFormat.zip
+                  : ExportArchiveFormat.tarGz,
               includeJavaSources: true,
               buildTool: BuildTool.maven,
-              kioskMode: _kioskMode,
-              targetPlatform: _kioskMode ? _targetPlatform : null,
+              kioskMode: true,
+              targetPlatform: _targetPlatform,
             ),
           ),
           icon: const Icon(Icons.download_outlined, size: 18),
