@@ -4069,12 +4069,13 @@ class EditorController extends ChangeNotifier {
     ExportOptions options = const ExportOptions(),
     String releaseNotes = '',
     ExportTargetPlatform? targetPlatform,
+    bool release = true,
   }) async {
     // The history of the releases lives on the server, so the project is
     // published before the build. When that is not possible (nobody is signed
     // in, the server is down) the build still runs, only without the history.
-    final published = await publishSharedProject(project);
-    final version = published
+    final published = release ? await publishSharedProject(project) : false;
+    final version = release && published
         ? await _releaseVersion(project, releaseNotes)
         : null;
     final archive = _exporter.build(project, options);

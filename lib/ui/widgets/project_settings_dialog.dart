@@ -288,6 +288,7 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
             bundle: true,
             options: options,
             targetPlatform: options.targetPlatform,
+            release: false,
           );
         } else {
           ok = await controller.exportProject(widget.project, options);
@@ -1813,6 +1814,7 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
           bundle: true,
           options: options,
           targetPlatform: options.targetPlatform,
+          release: false,
         );
       } else {
         result = await widget.controller.exportProject(widget.project, options);
