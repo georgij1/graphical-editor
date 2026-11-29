@@ -1671,16 +1671,6 @@ class _VersionDetailDialog extends StatelessWidget {
                 ],
               ),
             ),
-            const Divider(height: 1),
-            _DialogFooter(
-              onClose: () => Navigator.of(context).pop(),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(context.tr('Close')),
-                ),
-              ],
-            ),
           ],
         ),
       ),
