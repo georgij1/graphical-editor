@@ -41,6 +41,7 @@ public class HistoryStore {
             parsed.putIfAbsent("versions", List.of());
             parsed.putIfAbsent("builds", List.of());
             parsed.putIfAbsent("checks", List.of());
+            parsed.putIfAbsent("publications", List.of());
             return parsed;
         } catch (Exception e) {
             return defaultData(projectId);

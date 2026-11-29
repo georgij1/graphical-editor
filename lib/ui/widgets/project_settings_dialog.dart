@@ -1856,11 +1856,12 @@ class _PublicationDetailDialogState extends State<_PublicationDetailDialog> {
     final ok = await widget.controller.deleteProjectPublication(widget.project, widget.publication);
     if (!mounted) return;
     setState(() => _busy = false);
+    final messenger = ScaffoldMessenger.maybeOf(context);
     if (ok) {
       Navigator.of(context).pop();
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.tr('Publication deleted.'))));
+      messenger?.showSnackBar(SnackBar(content: Text(context.tr('Publication deleted.'))));
     } else {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(context.tr('Could not delete publication.'))));
+      messenger?.showSnackBar(SnackBar(content: Text(context.tr('Could not delete publication.'))));
     }
   }
 
