@@ -172,9 +172,10 @@ public class BuildService {
                         + "  <headerType>gui</headerType>\n"
                         + "  <jar>app.jar</jar>\n"
                         + "  <outfile>" + exe.toAbsolutePath() + "</outfile>\n"
-                        + "  <errTitle>" + mainClass + "</errTitle>\n"
+                        + "  <errTitle>Application</errTitle>\n"
                         + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>lib/*</cp></classPath>\n"
-                        + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path></jre>\n"
+                        + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path><requiresJdk>false</requiresJdk></jre>\n"
+                        + "  <messages><startupErr>Failed to start the application.</startupErr><jreNotFoundErr>This application requires Java 21 or newer. Please install JDK/JRE 21+.</jreNotFoundErr><jreVersionErr>This application requires Java 21 or newer.</jreVersionErr></messages>\n"
                         + "</launch4jConfig>\n";
                 Files.writeString(cfg, xml, StandardCharsets.UTF_8);
                 List<String> cmd = Files.exists(launch4jCmd)
