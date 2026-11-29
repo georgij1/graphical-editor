@@ -105,9 +105,13 @@ public class HistoryStore {
             Map<?, ?> m = (Map<?, ?>) p;
             String storedDate = String.valueOf(m.get("date"));
             boolean dateMatch = date == null || date.isBlank() || storedDate.equals(date);
-            if (!dateMatch) {
+            if (!dateMatch && date != null && !date.isBlank()) {
                 try {
-                    dateMatch = java.time.Instant.parse(storedDate).equals(java.time.Instant.parse(date));
+                    java.time.Instant a = java.time.Instant.parse(storedDate);
+                    java.time.Instant b = java.time.Instant.parse(date);
+                    dateMatch = a.equals(b)
+                            || a.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).equals(b.truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+                            || Math.abs(a.toEpochMilli() - b.toEpochMilli()) <= 2000;
                 } catch (Exception ignored) {}
             }
             boolean revMatch = revision == null || String.valueOf(m.get("revision")).equals(String.valueOf(revision));
