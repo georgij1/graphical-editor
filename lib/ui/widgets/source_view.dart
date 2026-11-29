@@ -1655,12 +1655,6 @@ class CompilationHistoryDialogState extends State<CompilationHistoryDialog> {
               ),
             ),
           ),
-          actions: <Widget>[
-            FilledButton.tonal(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(dialogContext.tr('Close')),
-            ),
-          ],
         );
       },
     );
