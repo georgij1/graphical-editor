@@ -161,36 +161,9 @@ public class BuildService {
 
     private byte[] bundleWindowsExe(Path work, Path jar, String mainClass) throws IOException {
         Path exe = work.resolve("app.exe");
-        boolean exeBuilt = false;
-        Path launch4jJar = Paths.get("/opt/launch4j/launch4j.jar");
-        Path launch4jCmd = Paths.get("/opt/launch4j/launch4jc");
-        if (Files.exists(launch4jJar) || Files.exists(launch4jCmd)) {
-            try {
-                Path cfg = work.resolve("launch4j.xml");
-                String xml = "<launch4jConfig>\n"
-                        + "  <dontWrapJar>true</dontWrapJar>\n"
-                        + "  <headerType>gui</headerType>\n"
-                        + "  <jar>app.jar</jar>\n"
-                        + "  <outfile>" + exe.toAbsolutePath() + "</outfile>\n"
-                        + "  <errTitle>Application</errTitle>\n"
-                        + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>lib/*</cp></classPath>\n"
-                        + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path><requiresJdk>false</requiresJdk></jre>\n"
-                        + "  <messages><startupErr>Failed to start the application.</startupErr><jreNotFoundErr>This application requires Java 21 or newer. Please install JDK/JRE 21+.</jreNotFoundErr><jreVersionErr>This application requires Java 21 or newer.</jreVersionErr></messages>\n"
-                        + "</launch4jConfig>\n";
-                Files.writeString(cfg, xml, StandardCharsets.UTF_8);
-                List<String> cmd = Files.exists(launch4jCmd)
-                        ? List.of(launch4jCmd.toString(), cfg.toString())
-                        : List.of("java", "-jar", launch4jJar.toString(), cfg.toString());
-                ProcessBuilder pb = new ProcessBuilder(cmd);
-                pb.directory(work.toFile());
-                pb.redirectErrorStream(true);
-                Process p = pb.start();
-                p.getInputStream().readAllBytes();
-                boolean done = p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
-                exeBuilt = done && p.exitValue() == 0 && Files.exists(exe);
-            } catch (Exception ignored) {
-                exeBuilt = false;
-            }
+        boolean exeBuilt = buildWindowsLauncherExe(work, exe, mainClass);
+        if (!exeBuilt) {
+            exeBuilt = buildWindowsLaunch4jExe(work, exe, mainClass);
         }
 
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -239,6 +212,76 @@ public class BuildService {
         return buffer.toByteArray();
     }
 
+    private boolean buildWindowsLauncherExe(Path work, Path exe, String mainClass) {
+        Path gcc = Paths.get("/usr/bin/x86_64-w64-mingw32-gcc");
+        if (!Files.exists(gcc)) return false;
+        try {
+            String c = "#define WIN32_LEAN_AND_MEAN\n"
+                    + "#include <windows.h>\n"
+                    + "#include <string.h>\n"
+                    + "static void showErr(const char* msg){MessageBoxA(NULL,msg,\"Application error\",MB_OK|MB_ICONERROR|MB_SETFOREGROUND);}\n"
+                    + "int WINAPI WinMain(HINSTANCE h,HINSTANCE p,LPSTR c,int n){\n"
+                    + "  char dir[MAX_PATH]; DWORD len=GetModuleFileNameA(NULL,dir,MAX_PATH);\n"
+                    + "  if(len==0||len>=MAX_PATH){showErr(\"Cannot determine application directory.\");return 1;}\n"
+                    + "  for(int i=(int)len-1;i>=0;i--){if(dir[i]=='\\\\'||dir[i]=='/'){dir[i]=0;break;}}\n"
+                    + "  SetCurrentDirectoryA(dir);\n"
+                    + "  char cmd[]=\"java -cp \\\"app.jar;lib/*\\\" " + mainClass.replace("\\", "\\\\").replace("\"", "\\\"") + "\";\n"
+                    + "  STARTUPINFOA si; PROCESS_INFORMATION pi; ZeroMemory(&si,sizeof(si)); si.cb=sizeof(si); ZeroMemory(&pi,sizeof(pi));\n"
+                    + "  if(!CreateProcessA(NULL,cmd,NULL,NULL,FALSE,0,NULL,dir,&si,&pi)){\n"
+                    + "    char buf[1024]; DWORD e=GetLastError();\n"
+                    + "    wsprintfA(buf,\"Failed to start Java.\\n\\nJava 21+ is required. Install it from https://adoptium.net/\\n\\nSystem error: %lu\", e);\n"
+                    + "    showErr(buf); return 1;\n"
+                    + "  }\n"
+                    + "  WaitForSingleObject(pi.hProcess, INFINITE);\n"
+                    + "  DWORD code=0; GetExitCodeProcess(pi.hProcess,&code);\n"
+                    + "  CloseHandle(pi.hProcess); CloseHandle(pi.hThread);\n"
+                    + "  return (int)code;\n"
+                    + "}\n";
+            Path src = work.resolve("launcher.c");
+            Files.writeString(src, c, StandardCharsets.UTF_8);
+            ProcessBuilder pb = new ProcessBuilder(gcc.toString(), "-mwindows", "-O2", "-s", "-o", exe.toString(), src.toString());
+            pb.directory(work.toFile());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            p.getInputStream().readAllBytes();
+            boolean done = p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            return done && p.exitValue() == 0 && Files.exists(exe);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean buildWindowsLaunch4jExe(Path work, Path exe, String mainClass) {
+        Path launch4jJar = Paths.get("/opt/launch4j/launch4j.jar");
+        Path launch4jCmd = Paths.get("/opt/launch4j/launch4jc");
+        if (!Files.exists(launch4jJar) && !Files.exists(launch4jCmd)) return false;
+        try {
+            Path cfg = work.resolve("launch4j.xml");
+            String xml = "<launch4jConfig>\n"
+                    + "  <dontWrapJar>true</dontWrapJar>\n"
+                    + "  <headerType>gui</headerType>\n"
+                    + "  <jar>app.jar</jar>\n"
+                    + "  <outfile>" + exe.toAbsolutePath() + "</outfile>\n"
+                    + "  <errTitle>Application</errTitle>\n"
+                    + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>lib/*</cp></classPath>\n"
+                    + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path><requiresJdk>false</requiresJdk></jre>\n"
+                    + "  <messages><startupErr>Failed to start the application.</startupErr><jreNotFoundErr>This application requires Java 21 or newer. Please install JDK/JRE 21+.</jreNotFoundErr><jreVersionErr>This application requires Java 21 or newer.</jreVersionErr></messages>\n"
+                    + "</launch4jConfig>\n";
+            Files.writeString(cfg, xml, StandardCharsets.UTF_8);
+            List<String> cmd = Files.exists(launch4jCmd)
+                    ? List.of(launch4jCmd.toString(), cfg.toString())
+                    : List.of("java", "-jar", launch4jJar.toString(), cfg.toString());
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(work.toFile());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            p.getInputStream().readAllBytes();
+            boolean done = p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
+            return done && p.exitValue() == 0 && Files.exists(exe);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
     private String detectMainClass(List<Path> sources) throws IOException, BuildException {
         for (Path source : sources) {
             String code = Files.readString(source);
