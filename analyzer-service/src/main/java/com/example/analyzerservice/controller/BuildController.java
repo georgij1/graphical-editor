@@ -50,12 +50,13 @@ public class BuildController {
 
     @PostMapping("/bundle")
     @Operation(summary = "Compile an exported project into a self-contained bundle (JAR + JavaFX + run scripts)")
-    public ResponseEntity<byte[]> buildBundle(@RequestBody byte[] archive) {
+    public ResponseEntity<byte[]> buildBundle(@RequestBody byte[] archive, @RequestParam(required = false) String targetPlatform) {
         try {
-            byte[] artifact = buildService.build(archive, true);
+            byte[] artifact = buildService.build(archive, true, targetPlatform);
+            String name = "windows".equalsIgnoreCase(targetPlatform) ? "bundle-windows.zip" : "bundle.zip";
             return ResponseEntity.ok()
-                    .header("Content-Disposition", "attachment; filename=\"bundle.zip\"")
-                    .header("X-Artifact", "bundle.zip")
+                    .header("Content-Disposition", "attachment; filename=\"" + name + "\"")
+                    .header("X-Artifact", name)
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)
                     .body(artifact);
         } catch (BuildException e) {

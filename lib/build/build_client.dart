@@ -102,8 +102,11 @@ class BuildClient {
   ///
   /// [bundle] asks for the self-contained archive (JAR + JavaFX SDK + launch
   /// scripts) instead of the bare JAR.
-  Future<BuildArtifact> build(Uint8List archive, {required bool bundle}) async {
-    final path = bundle ? '/build/bundle' : '/build';
+  Future<BuildArtifact> build(Uint8List archive, {required bool bundle, String? targetPlatform}) async {
+    final basePath = bundle ? '/build/bundle' : '/build';
+    final path = targetPlatform == null || targetPlatform.isEmpty
+        ? basePath
+        : '$basePath?targetPlatform=${Uri.encodeQueryComponent(targetPlatform)}';
     late http.Response response;
     try {
       response = await _http

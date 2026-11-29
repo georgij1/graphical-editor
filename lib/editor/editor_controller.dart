@@ -4084,6 +4084,7 @@ class EditorController extends ChangeNotifier {
       final artifact = await (buildClient ?? BuildClient()).build(
         archive,
         bundle: bundle,
+        targetPlatform: targetPlatform?.name,
       );
       final ext = artifact.fileName.contains('.') && bundle ? 'zip' : 'jar';
       final outName = targetPlatform == null

@@ -45,6 +45,10 @@ public class BuildService {
     public record TestResult(boolean success, int exitCode, String output, String command) {}
 
     public byte[] build(byte[] archive, boolean bundle) throws IOException, BuildException {
+        return build(archive, bundle, null);
+    }
+
+    public byte[] build(byte[] archive, boolean bundle, String targetPlatform) throws IOException, BuildException {
         Path work = Files.createTempDirectory("javafx-build-");
         try {
             Path extracted = unzip(archive, work);
@@ -93,6 +97,9 @@ public class BuildService {
             if (!bundle) {
                 return Files.readAllBytes(jar);
             }
+            if ("windows".equalsIgnoreCase(targetPlatform)) {
+                return bundleWindowsExe(work, jar, mainClass);
+            }
             return bundle(work, jar, mainClass);
         } finally {
             deleteRecursively(work);
@@ -137,6 +144,68 @@ public class BuildService {
                     + "Requirements: a JDK 21 or newer available on PATH.\n"
                     + "The lib/ folder holds the JavaFX runtime for all platforms.\n")
                     .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return buffer.toByteArray();
+    }
+
+    private byte[] bundleWindowsExe(Path work, Path jar, String mainClass) throws IOException {
+        Path exe = work.resolve("app.exe");
+        boolean exeBuilt = false;
+        Path launch4jJar = Paths.get("/opt/launch4j/launch4j.jar");
+        Path launch4jCmd = Paths.get("/opt/launch4j/launch4jc");
+        if (Files.exists(launch4jJar) || Files.exists(launch4jCmd)) {
+            try {
+                Path cfg = work.resolve("launch4j.xml");
+                String xml = "<launch4jConfig>\n"
+                        + "  <dontWrapJar>true</dontWrapJar>\n"
+                        + "  <headerType>gui</headerType>\n"
+                        + "  <jar>app.jar</jar>\n"
+                        + "  <outfile>" + exe.toAbsolutePath() + "</outfile>\n"
+                        + "  <errTitle>" + mainClass + "</errTitle>\n"
+                        + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>lib/*</cp></classPath>\n"
+                        + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path></jre>\n"
+                        + "</launch4jConfig>\n";
+                Files.writeString(cfg, xml, StandardCharsets.UTF_8);
+                List<String> cmd = Files.exists(launch4jCmd)
+                        ? List.of(launch4jCmd.toString(), cfg.toString())
+                        : List.of("java", "-jar", launch4jJar.toString(), cfg.toString());
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.directory(work.toFile());
+                pb.redirectErrorStream(true);
+                Process p = pb.start();
+                p.getInputStream().readAllBytes();
+                boolean done = p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
+                exeBuilt = done && p.exitValue() == 0 && Files.exists(exe);
+            } catch (Exception ignored) {
+                exeBuilt = false;
+            }
+        }
+
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
+            zip.putNextEntry(new ZipEntry("app.jar"));
+            Files.copy(jar, zip);
+            zip.closeEntry();
+            if (exeBuilt) {
+                zip.putNextEntry(new ZipEntry("app.exe"));
+                Files.copy(exe, zip);
+                zip.closeEntry();
+            }
+            try (var jars = Files.list(javafxLib)) {
+                for (Path sdk : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
+                    zip.putNextEntry(new ZipEntry("lib/" + sdk.getFileName()));
+                    Files.copy(sdk, zip);
+                    zip.closeEntry();
+                }
+            }
+            zip.putNextEntry(new ZipEntry("run.bat"));
+            zip.write(("@echo off\r\nrem Runs the packaged application. Requires a JDK 21+ on PATH.\r\n"
+                    + (exeBuilt ? "\"%~dp0app.exe\" %*\r\n" : "java -cp \"%~dp0app.jar;%~dp0lib\\*\" " + mainClass + " %*\r\n"))
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("README.txt"));
+            zip.write((mainClass + "\n\nWindows kiosk bundle. Run app.exe (if present) or run.bat.\nRequires JDK 21+ on PATH.\n").getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
         return buffer.toByteArray();
