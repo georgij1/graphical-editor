@@ -109,7 +109,7 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
       builder: (ctx) => Positioned(
         left: 24,
         right: 24,
-        top: 24,
+        bottom: 24,
         child: IgnorePointer(
           child: Material(
             color: Colors.transparent,
