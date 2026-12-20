@@ -620,6 +620,7 @@ class AppLocalizations {
     'Rename scene': 'Переименовать сцену',
     'Delete scene': 'Удалить сцену',
     'Close': 'Закрыть',
+    'Show image': 'Показать изображение',
     'Expand': 'Развернуть',
     'OK': 'ОК',
 

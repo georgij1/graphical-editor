@@ -93,6 +93,33 @@ class _AiChatPanelState extends State<AiChatPanel> {
     return _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
   }
 
+  void _showImageDialog(Uint8List bytes, BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          children: <Widget>[
+            InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4,
+              child: Image.memory(bytes, fit: BoxFit.contain),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: IconButton.filledTonal(
+                onPressed: () => Navigator.of(ctx).pop(),
+                icon: const Icon(Icons.close),
+                tooltip: context.tr('Close'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2182,51 +2209,10 @@ class _AiChatPanelState extends State<AiChatPanel> {
                         for (final img in msg.images)
                           Builder(builder: (context) {
                             final bytes = _decodeImage(img);
-                            return InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: () {
-                                showDialog<void>(
-                                  context: context,
-                                  builder: (ctx) => Dialog(
-                                    clipBehavior: Clip.antiAlias,
-                                    child: Stack(
-                                      children: <Widget>[
-                                        InteractiveViewer(
-                                          minScale: 0.5,
-                                          maxScale: 4,
-                                          child: Image.memory(bytes, fit: BoxFit.contain),
-                                        ),
-                                        Positioned(
-                                          top: 8,
-                                          right: 8,
-                                          child: IconButton.filledTonal(
-                                            onPressed: () => Navigator.of(ctx).pop(),
-                                            icon: const Icon(Icons.close),
-                                            tooltip: context.tr('Close'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Image.memory(
-                                  bytes,
-                                  width: 140,
-                                  height: 140,
-                                  fit: BoxFit.cover,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, __, ___) => Container(
-                                    width: 140,
-                                    height: 140,
-                                    color: theme.colorScheme.surfaceContainerHighest,
-                                    alignment: Alignment.center,
-                                    child: const Icon(Icons.broken_image_outlined),
-                                  ),
-                                ),
-                              ),
+                            return IconButton.filledTonal(
+                              onPressed: () => _showImageDialog(bytes, context),
+                              icon: const Icon(Icons.image_outlined),
+                              tooltip: context.tr('Show image'),
                             );
                           }),
                       ],
