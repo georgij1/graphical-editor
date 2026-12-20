@@ -775,6 +775,9 @@ class AppLocalizations {
     'Send': 'Отправить',
     'Tip: you can apply code blocks from replies to the editor.': 'Подсказка: блоки кода из ответов можно применить в редакторе.',
     'Apply': 'Применить',
+    'Skip': 'Пропустить',
+    'Skipped': 'Пропущено',
+    'Continue': 'Продолжить',
     'Source copied to clipboard.': 'Исходник скопирован в буфер обмена.',
     'AI suggestion loaded. Review and Apply.':
         'Предложение ИИ загружено. Проверьте и нажмите «Применить».',

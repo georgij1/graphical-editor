@@ -71,6 +71,8 @@ class _AiChatPanelState extends State<AiChatPanel> {
   final Map<AiChatMessage, DateTime> _translationStarted = <AiChatMessage, DateTime>{};
   final Set<AiChatMessage> _translationCancelled = <AiChatMessage>{};
   final Set<String> _appliedCode = <String>{};
+  final Set<String> _skippedCode = <String>{};
+  final Set<String> _continuedCode = <String>{};
   List<String> _slashSuggestions = const <String>[];
   Timer? _translationTicker;
   List<String> _suggestions = const <String>[];
@@ -2213,19 +2215,66 @@ class _AiChatPanelState extends State<AiChatPanel> {
     );
   }
 
-  Widget _applyButton(List<String> blocks) {
-    final code = blocks.last;
-    if (widget.compact) {
-      return FilledButton.icon(
-        onPressed: _expandChat,
-        icon: const Icon(Icons.open_in_full, size: 14),
-        label: Text(context.tr('Open in full chat')),
-        style: FilledButton.styleFrom(
-          visualDensity: VisualDensity.compact,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-        ),
-      );
+  Future<bool> _applyCodeBlock(String code) async {
+    if (!widget.controller.canApplyAiCode) {
+      final target = _defaultApplyTarget(code);
+      if (target == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(context.tr(
+                  'Open a file in the editor to apply the code.')),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return false;
+      }
+      final ok = await _confirmApplyTo(target.label);
+      if (!ok || !mounted) return false;
+      final applied = widget.controller.applyCodeToPath(target.path, code);
+      if (!mounted || !applied) return false;
+      setState(() => _appliedCode.add(code));
+      widget.controller.recordAppliedAiCode(code);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${context.tr('Applied to')} ${target.label}'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return true;
     }
+    // Read the mode again right before applying: the panel may have been
+    // opened before the setting changed.
+    final mode = await widget.controller.readAiAccessMode();
+    if (!mounted) return false;
+    // Ask whenever either the stored setting or the mode shown in this
+    // panel is "with confirmation".
+    final needsConfirm = mode == EditorController.aiAccessConfirm ||
+        _accessMode == EditorController.aiAccessConfirm;
+    setState(() => _accessMode = mode);
+    if (needsConfirm) {
+      final ok = await _confirmAiApply();
+      if (!ok || !mounted) return false;
+    }
+    widget.controller.applyAiFixResult(code);
+    if (mounted) setState(() => _appliedCode.add(code));
+    widget.controller.recordAppliedAiCode(code);
+    return true;
+  }
+
+  Future<void> _requestNextPart(String code) async {
+    if (_busy || _continuedCode.contains(code) || !mounted) return;
+    setState(() => _continuedCode.add(code));
+    final prompt = Localizations.localeOf(context).languageCode == 'ru'
+        ? 'Продолжи и покажи следующую часть кода. Ответь только кодом в одном блоке.'
+        : 'Continue and show the next part of the code. Reply with one code block only.';
+    await _send(prompt);
+  }
+
+  Widget _applyButton(String code) {
     if (_appliedCode.contains(code)) {
       return FilledButton.icon(
         onPressed: null,
@@ -2238,52 +2287,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
       );
     }
     return FilledButton.icon(
-      onPressed: () async {
-        if (!widget.controller.canApplyAiCode) {
-          final target = _defaultApplyTarget(code);
-          if (target == null) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(context.tr(
-                    'Open a file in the editor to apply the code.')),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-            return;
-          }
-          final ok = await _confirmApplyTo(target.label);
-          if (!ok || !mounted) return;
-          final applied =
-              widget.controller.applyCodeToPath(target.path, code);
-          if (!mounted) return;
-          if (!applied) return;
-          if (mounted) setState(() => _appliedCode.add(code));
-          widget.controller.recordAppliedAiCode(code);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('${context.tr('Applied to')} ${target.label}'),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-          return;
-        }
-        // Read the mode again right before applying: the panel may have been
-        // opened before the setting changed.
-        final mode = await widget.controller.readAiAccessMode();
-        if (!mounted) return;
-        // Ask whenever either the stored setting or the mode shown in this
-        // panel is "with confirmation".
-        final needsConfirm = mode == EditorController.aiAccessConfirm ||
-            _accessMode == EditorController.aiAccessConfirm;
-        setState(() => _accessMode = mode);
-        if (needsConfirm) {
-          final ok = await _confirmAiApply();
-          if (!ok || !mounted) return;
-        }
-        widget.controller.applyAiFixResult(code);
-        if (mounted) setState(() => _appliedCode.add(code));
-        widget.controller.recordAppliedAiCode(code);
-      },
+      onPressed: () => _applyCodeBlock(code),
       icon: const Icon(Icons.check, size: 14),
       label: Text(context.tr('Apply to editor')),
       style: FilledButton.styleFrom(
@@ -2291,6 +2295,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
         padding: const EdgeInsets.symmetric(horizontal: 10),
       ),
     );
+  }
+
+  Future<void> _applyAndContinue(String code) async {
+    final ok = await _applyCodeBlock(code);
+    if (ok && mounted) await _requestNextPart(code);
+  }
+
+  void _skipAndContinue(String code) {
+    setState(() => _skippedCode.add(code));
+    _requestNextPart(code);
   }
 
   Widget _buildMessage(BuildContext context, AiChatMessage msg) {
@@ -2349,7 +2363,23 @@ class _AiChatPanelState extends State<AiChatPanel> {
                 if (!isUser && msg.content.trim().isEmpty && _busy)
                   _ThinkingIndicator(elapsedSeconds: _elapsedSeconds)
                 else if (msg.content.trim().isNotEmpty && !(isUser && msg.content == '[image]' && msg.images.isNotEmpty))
-                  _AssistantMessageContent(text: displayedContent),
+                  _AssistantMessageContent(
+                    text: displayedContent,
+                    showActions: !isUser &&
+                        !isStreaming &&
+                        (widget.compact ||
+                            widget.controller.canApplyAiCode ||
+                            widget.controller.currentProject != null),
+                    busy: _busy,
+                    compact: widget.compact,
+                    appliedCodes: _appliedCode,
+                    skippedCodes: _skippedCode,
+                    continuedCodes: _continuedCode,
+                    onApply: _applyAndContinue,
+                    onSkip: _skipAndContinue,
+                    onContinue: _requestNextPart,
+                    onExpand: widget.compact ? _expandChat : null,
+                  ),
               ],
             ),
           ),
@@ -2413,10 +2443,11 @@ class _AiChatPanelState extends State<AiChatPanel> {
                   ),
                   _translateButton(msg),
                   if (blocks.isNotEmpty &&
+                      !msg.content.contains('```') &&
                       (widget.compact ||
                           widget.controller.canApplyAiCode ||
                           widget.controller.currentProject != null))
-                    _applyButton(blocks),
+                    _applyButton(blocks.last),
                 ],
               ),
             ),
@@ -3094,8 +3125,31 @@ class _ThinkingIndicatorState extends State<_ThinkingIndicator>
   }
 }
 class _AssistantMessageContent extends StatelessWidget {
-  const _AssistantMessageContent({required this.text});
+  const _AssistantMessageContent({
+    required this.text,
+    this.showActions = false,
+    this.busy = false,
+    this.compact = false,
+    this.appliedCodes = const <String>{},
+    this.skippedCodes = const <String>{},
+    this.continuedCodes = const <String>{},
+    this.onApply,
+    this.onSkip,
+    this.onContinue,
+    this.onExpand,
+  });
+
   final String text;
+  final bool showActions;
+  final bool busy;
+  final bool compact;
+  final Set<String> appliedCodes;
+  final Set<String> skippedCodes;
+  final Set<String> continuedCodes;
+  final Future<void> Function(String)? onApply;
+  final void Function(String)? onSkip;
+  final Future<void> Function(String)? onContinue;
+  final VoidCallback? onExpand;
 
   @override
   Widget build(BuildContext context) {
@@ -3108,7 +3162,20 @@ class _AssistantMessageContent extends StatelessWidget {
       children: <Widget>[
         for (final seg in segments)
           if (seg.isCode)
-            _CodeBlock(code: seg.content, language: seg.language)
+            _CodeBlock(
+              code: seg.content,
+              language: seg.language,
+              showActions: showActions,
+              busy: busy,
+              compact: compact,
+              applied: appliedCodes.contains(seg.content),
+              skipped: skippedCodes.contains(seg.content),
+              continued: continuedCodes.contains(seg.content),
+              onApply: onApply,
+              onSkip: onSkip,
+              onContinue: onContinue,
+              onExpand: onExpand,
+            )
           else if (seg.content.trim().isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
@@ -3155,9 +3222,33 @@ class _MessageSegment {
 }
 
 class _CodeBlock extends StatelessWidget {
-  const _CodeBlock({required this.code, required this.language});
+  const _CodeBlock({
+    required this.code,
+    required this.language,
+    this.showActions = false,
+    this.busy = false,
+    this.compact = false,
+    this.applied = false,
+    this.skipped = false,
+    this.continued = false,
+    this.onApply,
+    this.onSkip,
+    this.onContinue,
+    this.onExpand,
+  });
+
   final String code;
   final String language;
+  final bool showActions;
+  final bool busy;
+  final bool compact;
+  final bool applied;
+  final bool skipped;
+  final bool continued;
+  final Future<void> Function(String)? onApply;
+  final void Function(String)? onSkip;
+  final Future<void> Function(String)? onContinue;
+  final VoidCallback? onExpand;
 
   @override
   Widget build(BuildContext context) {
@@ -3236,6 +3327,113 @@ class _CodeBlock extends StatelessWidget {
                 height: 1.45,
                 color: isDark ? const Color(0xFFD4D4D4) : const Color(0xFF24292F),
               ),
+            ),
+          ),
+          if (showActions)
+            _CodeActionBar(
+              code: code,
+              compact: compact,
+              busy: busy,
+              applied: applied,
+              skipped: skipped,
+              continued: continued,
+              onApply: onApply,
+              onSkip: onSkip,
+              onContinue: onContinue,
+              onExpand: onExpand,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CodeActionBar extends StatelessWidget {
+  const _CodeActionBar({
+    required this.code,
+    required this.compact,
+    required this.busy,
+    required this.applied,
+    required this.skipped,
+    required this.continued,
+    this.onApply,
+    this.onSkip,
+    this.onContinue,
+    this.onExpand,
+  });
+
+  final String code;
+  final bool compact;
+  final bool busy;
+  final bool applied;
+  final bool skipped;
+  final bool continued;
+  final Future<void> Function(String)? onApply;
+  final void Function(String)? onSkip;
+  final Future<void> Function(String)? onContinue;
+  final VoidCallback? onExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.2),
+        border: Border(
+          top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5)),
+        ),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          if (compact)
+            FilledButton.icon(
+              onPressed: onExpand,
+              icon: const Icon(Icons.open_in_full, size: 13),
+              label: Text(context.tr('Open in full chat')),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+            )
+          else
+            FilledButton.icon(
+              onPressed: applied || busy || onApply == null
+                  ? null
+                  : () => onApply!(code),
+              icon: Icon(
+                applied ? Icons.check_circle_outline : Icons.check,
+                size: 13,
+              ),
+              label: Text(context.tr(applied ? 'Applied' : 'Apply')),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+            ),
+          TextButton.icon(
+            onPressed: skipped || continued || busy || onSkip == null
+                ? null
+                : () => onSkip!(code),
+            icon: const Icon(Icons.skip_next, size: 13),
+            label: Text(context.tr(skipped ? 'Skipped' : 'Skip')),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: continued || busy || onContinue == null
+                ? null
+                : () => onContinue!(code),
+            icon: const Icon(Icons.arrow_forward, size: 13),
+            label: Text(context.tr('Continue')),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
             ),
           ),
         ],
