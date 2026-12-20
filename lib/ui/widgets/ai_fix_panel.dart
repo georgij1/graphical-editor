@@ -1081,6 +1081,90 @@ class _AiChatPanelState extends State<AiChatPanel> {
     setState(() => _showSuggestions = false);
   }
 
+  Widget _compactChatPicker() {
+    final active = widget.controller.activeAiChat;
+    const newChatId = '__new_chat__';
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 180),
+      child: PopupMenuButton<String>(
+        tooltip: context.tr('AI chats'),
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 140, maxWidth: 260),
+        onSelected: (id) {
+          if (id == newChatId) {
+            setState(() {
+              widget.controller.createAiChat();
+              _showSuggestions = false;
+            });
+            return;
+          }
+          setState(() {
+            widget.controller.selectAiChat(id);
+            _showSuggestions = false;
+          });
+        },
+        itemBuilder: (context) => <PopupMenuEntry<String>>[
+          for (final chat in widget.controller.aiChats)
+            PopupMenuItem<String>(
+              value: chat.id,
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    chat.id == active?.id
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      chat.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            value: newChatId,
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.add_comment_outlined, size: 16),
+                const SizedBox(width: 8),
+                Text(context.tr('New chat')),
+              ],
+            ),
+          ),
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border.all(color: Theme.of(context).dividerColor),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Icon(Icons.chat_bubble_outline, size: 14),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  active?.title ?? context.tr('No chat selected'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              const Icon(Icons.arrow_drop_down, size: 14),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _suggestionsOverlay() => _suggestionsView(overlay: true);
 
   Widget _suggestionsView({bool overlay = false}) {
@@ -1597,6 +1681,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
                           runSpacing: 6,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: <Widget>[
+                            if (widget.compact) _compactChatPicker(),
                             _modelPicker(),
                             if (!widget.compact) _modelAttachmentBadge(),
                             _accessModeChip(),
