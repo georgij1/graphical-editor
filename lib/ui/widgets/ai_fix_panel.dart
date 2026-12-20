@@ -2106,11 +2106,39 @@ class _AiChatPanelState extends State<AiChatPanel> {
                   ),
                   _translateButton(msg),
                   if (blocks.isNotEmpty &&
-                      (widget.compact || widget.controller.canApplyAiCode))
+                      (widget.compact ||
+                          widget.controller.canApplyAiCode ||
+                          widget.controller.currentProject != null))
                     FilledButton.icon(
                       onPressed: widget.compact
                           ? _expandChat
                           : () async {
+                              if (!widget.controller.canApplyAiCode) {
+                                final target = _defaultApplyTarget(blocks.last);
+                                if (target == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(context.tr(
+                                          'Open a file in the editor to apply the code.')),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                  return;
+                                }
+                                final ok = await _confirmApplyTo(target.label);
+                                if (!ok || !mounted) return;
+                                widget.controller
+                                    .applyCodeToPath(target.path, blocks.last);
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                        '${context.tr('Applied to')} ${target.label}'),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                                return;
+                              }
                               // Read the mode again right before applying: the panel
                               // may have been opened before the setting changed.
                               final mode =
@@ -2535,6 +2563,67 @@ class _AiChatPanelState extends State<AiChatPanel> {
         title: Text(ctx.tr('Apply changes?')),
         content: Text(ctx.tr(
             'The assistant code will replace the content of the current document. Continue?')),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(ctx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(ctx.tr('Apply')),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
+  /// Picks the project file an AI code block should go to when no editor is
+  /// open to apply it directly.
+  ({String path, String label})? _defaultApplyTarget(String code) {
+    final project = widget.controller.currentProject;
+    if (project == null) return null;
+    final trimmed = code.trim();
+    final lower = trimmed.toLowerCase();
+    final looksFxml = trimmed.startsWith('<') ||
+        (lower.contains('fx:id=') && !lower.contains('class '));
+    final pkgDir = JavaGenerator.packageDir(project);
+    if (looksFxml) {
+      final scene =
+          project.mainScene ?? (project.scenes.isEmpty ? null : project.scenes.first);
+      if (scene != null) {
+        return (
+          path: 'src/main/resources/$pkgDir/${scene.name}.fxml',
+          label: '${scene.name}.fxml',
+        );
+      }
+    }
+    final known = <String>{
+      for (final f in JavaGenerator.generate(project, applyOverrides: false))
+        f.path,
+      ...project.sourceOverrides.keys,
+    };
+    final controllerPath =
+        'src/main/java/$pkgDir/${project.mainClass}Controller.java';
+    final mainPath = 'src/main/java/$pkgDir/${project.mainClass}.java';
+    if (known.contains(controllerPath)) {
+      return (
+        path: controllerPath,
+        label: '${project.mainClass}Controller.java',
+      );
+    }
+    return (path: mainPath, label: '${project.mainClass}.java');
+  }
+
+  Future<bool> _confirmApplyTo(String label) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Apply changes?')),
+        content: Text(
+          '${ctx.tr('The assistant code will be written to')} $label. '
+          '${ctx.tr('Continue?')}',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),

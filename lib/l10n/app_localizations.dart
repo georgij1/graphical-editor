@@ -705,6 +705,11 @@ class AppLocalizations {
     'sec': 'с',
     'Translate': 'Перевести',
     'Open in full chat': 'Открыть в полном чате',
+    'Open a file in the editor to apply the code.':
+        'Откройте файл в редакторе, чтобы применить код.',
+    'Applied to': 'Применено к',
+    'The assistant code will be written to': 'Код ИИ будет записан в',
+    'Continue?': 'Продолжить?',
     'Russian': 'Русский',
     'English': 'Английский',
     'German': 'Немецкий',
