@@ -1778,24 +1778,24 @@ class _AiChatPanelState extends State<AiChatPanel> {
                             ),
                             if (_slashSuggestions.isNotEmpty)
                               Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Column(
-                                  children: <Widget>[
-                                    for (final name in _slashSuggestions)
-                                      InkWell(
-                                        onTap: () => _executeSlashCommand(name),
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 14),
-                                          child: Text(
-                                            name,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall,
-                                          ),
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: <Widget>[
+                                      for (final def in _slashCommandDefs
+                                          .where((d) => _slashSuggestions.contains(d.$1)))
+                                        ActionChip(
+                                          label: Text(def.$1),
+                                          tooltip: context.tr(def.$2),
+                                          onPressed: () =>
+                                              _executeSlashCommand(def.$1),
+                                          visualDensity: VisualDensity.compact,
                                         ),
-                                      ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
                             if (controller.aiChatApply != null)
