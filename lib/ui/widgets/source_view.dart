@@ -622,6 +622,8 @@ class _CodeViewState extends State<CodeView> {
       _validation = _validate(fixed);
       _remoteIssues = const <ValidationIssue>[];
     });
+    // Persist the applied code in the project (DB) like the other editors.
+    widget.controller.applyCode(fixed);
     _scheduleRemoteCheck();
     widget.controller.closeAiFixPanel();
     _showMessage(context.tr('AI suggestion loaded. Review and Apply.'));
