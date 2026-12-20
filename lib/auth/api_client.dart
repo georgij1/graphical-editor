@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../project/project.dart';
 import '../project/project_history.dart';
+import '../l10n/custom_language.dart';
 
 /// Result of an API call: either a typed value or an error classification.
 class ApiResult<T> {
@@ -189,6 +190,10 @@ abstract class ApiClient {
 
   /// Reads the profile of [token]; the result may be null when signed out.
   Future<ApiResult<Profile?>> getProfile(String token);
+
+  Future<ApiResult<List<CustomLanguage>>> listCustomLanguages(String token);
+  Future<ApiResult<CustomLanguage>> saveCustomLanguage(String token, CustomLanguage language);
+  Future<ApiResult<void>> deleteCustomLanguage(String token, String id);
 
   /// Changes the login and returns a session carrying a refreshed token.
   Future<ApiResult<AuthUser>> updateEmail(String token, String email);
@@ -824,6 +829,72 @@ class HttpApiClient implements ApiClient {
       return ApiResult<void>.ok(null);
     } on Exception {
       return ApiResult<void>.failure(ApiStatus.offline, null);
+    }
+  }
+
+  @override
+  Future<ApiResult<List<CustomLanguage>>> listCustomLanguages(String token) async {
+    try {
+      final response = await _client
+          .get(_uri('/languages'), headers: <String, String>{'Authorization': 'Bearer $token', 'Content-Type': 'application/json'})
+          .timeout(_timeout);
+      if (response.statusCode == 401) {
+        return ApiResult<List<CustomLanguage>>.failure(ApiStatus.unauthorized, 'Not authenticated.');
+      }
+      final data = _decode(response);
+      if (!data.isOk || data.value == null) {
+        return ApiResult<List<CustomLanguage>>.failure(data.status, data.message);
+      }
+      final raw = data.value!['languages'];
+      final out = <CustomLanguage>[];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is Map) out.add(CustomLanguage.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+      return ApiResult<List<CustomLanguage>>.ok(out);
+    } on Exception {
+      return ApiResult<List<CustomLanguage>>.failure(ApiStatus.offline, 'Cannot reach the server.');
+    }
+  }
+
+  @override
+  Future<ApiResult<CustomLanguage>> saveCustomLanguage(String token, CustomLanguage language) async {
+    try {
+      final response = await _client
+          .put(_uri('/languages/${Uri.encodeComponent(language.id)}'),
+              headers: <String, String>{'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+              body: jsonEncode(language.toJson()))
+          .timeout(_timeout);
+      if (response.statusCode == 401) {
+        return ApiResult<CustomLanguage>.failure(ApiStatus.unauthorized, 'Not authenticated.');
+      }
+      final data = _decode(response);
+      if (!data.isOk || data.value == null) {
+        return ApiResult<CustomLanguage>.failure(data.status, data.message);
+      }
+      return ApiResult<CustomLanguage>.ok(CustomLanguage.fromJson(data.value!));
+    } on Exception {
+      return ApiResult<CustomLanguage>.failure(ApiStatus.offline, 'Cannot reach the server.');
+    }
+  }
+
+  @override
+  Future<ApiResult<void>> deleteCustomLanguage(String token, String id) async {
+    try {
+      final response = await _client
+          .delete(_uri('/languages/${Uri.encodeComponent(id)}'), headers: <String, String>{'Authorization': 'Bearer $token', 'Content-Type': 'application/json'})
+          .timeout(_timeout);
+      if (response.statusCode == 401) {
+        return ApiResult<void>.failure(ApiStatus.unauthorized, 'Not authenticated.');
+      }
+      if (response.statusCode >= 400) {
+        final data = _decode(response);
+        return ApiResult<void>.failure(data.status, data.message);
+      }
+      return ApiResult<void>.ok(null);
+    } on Exception {
+      return ApiResult<void>.failure(ApiStatus.offline, 'Cannot reach the server.');
     }
   }
 

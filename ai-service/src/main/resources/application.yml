@@ -1,5 +1,8 @@
 server:
   port: ${PORT:8080}
+  tomcat:
+    max-http-form-post-size: 20MB
+    max-swallow-size: 20MB
 
 spring:
   jackson:

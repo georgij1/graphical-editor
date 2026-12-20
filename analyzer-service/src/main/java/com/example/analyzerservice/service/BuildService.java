@@ -97,16 +97,38 @@ public class BuildService {
             if (!bundle) {
                 return Files.readAllBytes(jar);
             }
+            Path appIconIco = root.resolve("src/main/resources/app-icon.ico");
             if ("windows".equalsIgnoreCase(targetPlatform)) {
-                return bundleWindowsExe(work, jar, mainClass);
+                return bundleWindowsExe(work, jar, mainClass, Files.isRegularFile(appIconIco) ? appIconIco : null);
             }
-            return bundle(work, jar, mainClass);
+            return bundle(work, jar, mainClass, targetPlatform);
         } finally {
             deleteRecursively(work);
         }
     }
 
     private byte[] bundle(Path work, Path jar, String mainClass) throws IOException {
+        return bundle(work, jar, mainClass, null);
+    }
+
+    private static boolean shouldIncludeJavafxJar(Path jar, String targetPlatform) {
+        String name = jar.getFileName().toString();
+        if (!name.endsWith(".jar")) return false;
+        boolean win = name.contains("-win");
+        boolean linux = name.contains("-linux");
+        boolean mac = name.contains("-mac") || name.contains("-osx");
+        boolean platformSpecific = win || linux || mac;
+        if ("windows".equalsIgnoreCase(targetPlatform)) {
+            return !platformSpecific || win;
+        }
+        if ("linux".equalsIgnoreCase(targetPlatform)) {
+            return !platformSpecific || linux;
+        }
+        // unknown: prefer linux + generic (safer than mixing all platform natives)
+        return !platformSpecific || linux;
+    }
+
+    private byte[] bundle(Path work, Path jar, String mainClass, String targetPlatform) throws IOException {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(buffer)) {
             zip.putNextEntry(new ZipEntry("app.jar"));
@@ -114,7 +136,7 @@ public class BuildService {
             zip.closeEntry();
 
             try (var jars = Files.list(javafxLib)) {
-                for (Path sdk : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
+                for (Path sdk : jars.filter(p -> shouldIncludeJavafxJar(p, targetPlatform)).toList()) {
                     zip.putNextEntry(new ZipEntry("lib/" + sdk.getFileName()));
                     Files.copy(sdk, zip);
                     zip.closeEntry();
@@ -125,14 +147,14 @@ public class BuildService {
             zip.write(("#!/bin/sh\n"
                     + "# Runs the packaged application. Requires a JDK 21+ on PATH.\n"
                     + "DIR=$(cd \"$(dirname \"$0\")\" && pwd)\n"
-                    + "exec java -cp \"$DIR/app.jar:$DIR/lib/*\" " + mainClass + " \"$@\"\n")
+                    + "exec java --module-path \"$DIR/lib\" --add-modules javafx.controls,javafx.fxml,javafx.graphics -cp \"$DIR/app.jar\" " + mainClass + " \"$@\"\n")
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
 
             zip.putNextEntry(new ZipEntry("run.bat"));
             zip.write(("@echo off\r\n"
                     + "rem Runs the packaged application. Requires a JDK 21+ on PATH.\r\n"
-                    + "java -cp \"%~dp0app.jar;%~dp0lib\\*\" " + mainClass + " %*\r\n")
+                    + "java --module-path \"%~dp0lib\" --add-modules javafx.controls,javafx.fxml,javafx.graphics -cp \"%~dp0app.jar\" " + mainClass + " %*\r\n")
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
 
@@ -142,7 +164,7 @@ public class BuildService {
                     + "  Linux / macOS :  sh run.sh\n"
                     + "  Windows       :  run.bat\n\n"
                     + "Requirements: a JDK 21 or newer available on PATH.\n"
-                    + "The lib/ folder holds the JavaFX runtime for all platforms.\n")
+                    + "The lib/ folder holds the JavaFX runtime for the selected platform.\n")
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
@@ -159,11 +181,11 @@ public class BuildService {
         }
     }
 
-    private byte[] bundleWindowsExe(Path work, Path jar, String mainClass) throws IOException {
+    private byte[] bundleWindowsExe(Path work, Path jar, String mainClass, Path iconIco) throws IOException {
         Path exe = work.resolve("app.exe");
-        boolean exeBuilt = buildWindowsLauncherExe(work, exe, mainClass);
+        boolean exeBuilt = buildWindowsLauncherExe(work, exe, mainClass, iconIco);
         if (!exeBuilt) {
-            exeBuilt = buildWindowsLaunch4jExe(work, exe, mainClass);
+            exeBuilt = buildWindowsLaunch4jExe(work, exe, mainClass, iconIco);
         }
 
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
@@ -186,7 +208,7 @@ public class BuildService {
             zip.putNextEntry(libDir);
             zip.closeEntry();
             try (var jars = Files.list(javafxLib)) {
-                for (Path sdk : jars.filter(p -> p.toString().endsWith(".jar")).toList()) {
+                for (Path sdk : jars.filter(p -> shouldIncludeJavafxJar(p, "windows")).toList()) {
                     ZipEntry sdkEntry = new ZipEntry("lib/" + sdk.getFileName());
                     setHidden(sdkEntry, false);
                     zip.putNextEntry(sdkEntry);
@@ -199,7 +221,7 @@ public class BuildService {
             setHidden(bat, exeBuilt);
             zip.putNextEntry(bat);
             zip.write(("@echo off\r\nrem Runs the packaged application. Requires a JDK 21+ on PATH.\r\n"
-                    + (exeBuilt ? "\"%~dp0app.exe\" %*\r\n" : "java -cp \"%~dp0app.jar;%~dp0lib\\*\" " + mainClass + " %*\r\n"))
+                    + (exeBuilt ? "\"%~dp0app.exe\" %*\r\n" : "java --module-path \"%~dp0lib\" --add-modules javafx.controls,javafx.fxml,javafx.graphics -cp \"%~dp0app.jar\" " + mainClass + " %*\r\n"))
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
 
@@ -212,7 +234,7 @@ public class BuildService {
         return buffer.toByteArray();
     }
 
-    private boolean buildWindowsLauncherExe(Path work, Path exe, String mainClass) {
+    private boolean buildWindowsLauncherExe(Path work, Path exe, String mainClass, Path iconIco) {
         Path gcc = Paths.get("/usr/bin/x86_64-w64-mingw32-gcc");
         if (!Files.exists(gcc)) return false;
         try {
@@ -225,24 +247,67 @@ public class BuildService {
                     + "  if(len==0||len>=MAX_PATH){showErr(\"Cannot determine application directory.\");return 1;}\n"
                     + "  for(int i=(int)len-1;i>=0;i--){if(dir[i]=='\\\\'||dir[i]=='/'){dir[i]=0;break;}}\n"
                     + "  SetCurrentDirectoryA(dir);\n"
-                    + "  char cmdw[]=\"javaw -cp \\\"app.jar;lib/*\\\" " + mainClass.replace("\\", "\\\\").replace("\"", "\\\"") + "\";\n"
-                    + "  char cmd[]=\"java -cp \\\"app.jar;lib/*\\\" " + mainClass.replace("\\", "\\\\").replace("\"", "\\\"") + "\";\n"
+                    + "  char cmdw[]=\"javaw --module-path \\\"lib\\\" --add-modules javafx.controls,javafx.fxml,javafx.graphics -cp \\\"app.jar\\\" " + mainClass.replace("\\", "\\\\").replace("\"", "\\\"") + "\";\n"
+                    + "  char cmd[]=\"java --module-path \\\"lib\\\" --add-modules javafx.controls,javafx.fxml,javafx.graphics -cp \\\"app.jar\\\" " + mainClass.replace("\\", "\\\\").replace("\"", "\\\"") + "\";\n"
+                    + "  char logPath[MAX_PATH]; wsprintfA(logPath,\"%s\\\\app-error.log\", dir);\n"
+                    + "  char jarPath[MAX_PATH]; wsprintfA(jarPath,\"%s\\\\app.jar\", dir);\n"
+                    + "  char libPath[MAX_PATH]; wsprintfA(libPath,\"%s\\\\lib\", dir);\n"
+                    + "  char batPath[MAX_PATH]; wsprintfA(batPath,\"%s\\\\run.bat\", dir);\n"
+                    + "  char readmePath[MAX_PATH]; wsprintfA(readmePath,\"%s\\\\README.txt\", dir);\n"
+                    + "  SetFileAttributesA(jarPath, FILE_ATTRIBUTE_HIDDEN);\n"
+                    + "  SetFileAttributesA(libPath, FILE_ATTRIBUTE_HIDDEN);\n"
+                    + "  SetFileAttributesA(batPath, FILE_ATTRIBUTE_HIDDEN);\n"
+                    + "  SetFileAttributesA(readmePath, FILE_ATTRIBUTE_HIDDEN);\n"
+                    + "  SetFileAttributesA(logPath, FILE_ATTRIBUTE_HIDDEN);\n"
+                    + "  SECURITY_ATTRIBUTES sa; ZeroMemory(&sa,sizeof(sa)); sa.nLength=sizeof(sa); sa.bInheritHandle=TRUE;\n"
+                    + "  HANDLE hLog = CreateFileA(logPath, GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN, NULL);\n"
+                    + "  SetFileAttributesA(logPath, FILE_ATTRIBUTE_HIDDEN);\n"
                     + "  STARTUPINFOA si; PROCESS_INFORMATION pi; ZeroMemory(&si,sizeof(si)); si.cb=sizeof(si); ZeroMemory(&pi,sizeof(pi));\n"
-                    + "  BOOL ok = CreateProcessA(NULL,cmdw,NULL,NULL,FALSE,0,NULL,dir,&si,&pi);\n"
-                    + "  if(!ok){ ZeroMemory(&si,sizeof(si)); si.cb=sizeof(si); ZeroMemory(&pi,sizeof(pi)); ok = CreateProcessA(NULL,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,dir,&si,&pi); }\n"
+                    + "  if(hLog!=INVALID_HANDLE_VALUE){ si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = hLog; si.hStdError = hLog; si.hStdInput = NULL; }\n"
+                    + "  BOOL ok = CreateProcessA(NULL,cmdw,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,dir,&si,&pi);\n"
+                    + "  if(!ok){ ZeroMemory(&pi,sizeof(pi)); ok = CreateProcessA(NULL,cmd,NULL,NULL,TRUE,CREATE_NO_WINDOW,NULL,dir,&si,&pi); }\n"
                     + "  if(!ok){\n"
+                    + "    if(hLog!=INVALID_HANDLE_VALUE) CloseHandle(hLog);\n"
                     + "    char buf[1024]; DWORD e=GetLastError();\n"
                     + "    wsprintfA(buf,\"Failed to start Java.\\n\\nJava 21+ is required. Install it from https://adoptium.net/\\n\\nSystem error: %lu\", e);\n"
                     + "    showErr(buf); return 1;\n"
                     + "  }\n"
+                    + "  CloseHandle(pi.hThread);\n"
                     + "  WaitForSingleObject(pi.hProcess, INFINITE);\n"
                     + "  DWORD code=0; GetExitCodeProcess(pi.hProcess,&code);\n"
-                    + "  CloseHandle(pi.hProcess); CloseHandle(pi.hThread);\n"
+                    + "  CloseHandle(pi.hProcess);\n"
+                    + "  if(hLog!=INVALID_HANDLE_VALUE) CloseHandle(hLog);\n"
+                    + "  if(code!=0){\n"
+                    + "    char msg[2048];\n"
+                    + "    wsprintfA(msg,\"Application exited with code %lu.\\n\\nSee log file:\\n%s\\n\\nIf Java is missing, install Java 21+ from https://adoptium.net/\", code, logPath);\n"
+                    + "    showErr(msg);\n"
+                    + "  }\n"
                     + "  return (int)code;\n"
                     + "}\n";
             Path src = work.resolve("launcher.c");
             Files.writeString(src, c, StandardCharsets.UTF_8);
-            ProcessBuilder pb = new ProcessBuilder(gcc.toString(), "-mwindows", "-O2", "-s", "-o", exe.toString(), src.toString());
+            List<String> cmd = new ArrayList<>(List.of(gcc.toString(), "-mwindows", "-O2", "-s", "-o", exe.toString(), src.toString()));
+            Path res = null;
+            if (iconIco != null && Files.isRegularFile(iconIco)) {
+                Path windres = Paths.get("/usr/bin/x86_64-w64-mingw32-windres");
+                if (Files.exists(windres)) {
+                    Path rc = work.resolve("appicon.rc");
+                    Files.writeString(rc, "1 ICON \"" + iconIco.toAbsolutePath().toString().replace("\\", "/") + "\"\n", StandardCharsets.UTF_8);
+                    res = work.resolve("appicon.o");
+                    ProcessBuilder rpb = new ProcessBuilder(windres.toString(), "-O", "coff", "-i", rc.toString(), "-o", res.toString());
+                    rpb.directory(work.toFile());
+                    rpb.redirectErrorStream(true);
+                    Process rp = rpb.start();
+                    rp.getInputStream().readAllBytes();
+                    boolean rdone = rp.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
+                    if (rdone && rp.exitValue() == 0 && Files.exists(res)) {
+                        cmd.add(res.toString());
+                    } else {
+                        res = null;
+                    }
+                }
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(work.toFile());
             pb.redirectErrorStream(true);
             Process p = pb.start();
@@ -254,20 +319,23 @@ public class BuildService {
         }
     }
 
-    private boolean buildWindowsLaunch4jExe(Path work, Path exe, String mainClass) {
+    private boolean buildWindowsLaunch4jExe(Path work, Path exe, String mainClass, Path iconIco) {
         Path launch4jJar = Paths.get("/opt/launch4j/launch4j.jar");
         Path launch4jCmd = Paths.get("/opt/launch4j/launch4jc");
         if (!Files.exists(launch4jJar) && !Files.exists(launch4jCmd)) return false;
         try {
             Path cfg = work.resolve("launch4j.xml");
+            String iconXml = (iconIco != null && Files.isRegularFile(iconIco))
+                    ? "  <icon>" + iconIco.toAbsolutePath() + "</icon>\n" : "";
             String xml = "<launch4jConfig>\n"
                     + "  <dontWrapJar>true</dontWrapJar>\n"
                     + "  <headerType>gui</headerType>\n"
                     + "  <jar>app.jar</jar>\n"
                     + "  <outfile>" + exe.toAbsolutePath() + "</outfile>\n"
                     + "  <errTitle>Application</errTitle>\n"
-                    + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>lib/*</cp></classPath>\n"
-                    + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path><requiresJdk>false</requiresJdk></jre>\n"
+                    + iconXml
+                    + "  <classPath><mainClass>" + mainClass + "</mainClass><cp>app.jar</cp></classPath>\n"
+                    + "  <jre><minVersion>21</minVersion><path>%JAVA_HOME%;%PATH%</path><requiresJdk>false</requiresJdk><opt>--module-path lib --add-modules javafx.controls,javafx.fxml,javafx.graphics</opt></jre>\n"
                     + "  <messages><startupErr>Failed to start the application.</startupErr><jreNotFoundErr>This application requires Java 21 or newer. Please install JDK/JRE 21+.</jreNotFoundErr><jreVersionErr>This application requires Java 21 or newer.</jreVersionErr></messages>\n"
                     + "</launch4jConfig>\n";
             Files.writeString(cfg, xml, StandardCharsets.UTF_8);

@@ -1,22 +1,42 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../ai/ollama_client.dart';
+import '../../ai/translation_languages.dart';
 import '../../editor/editor_controller.dart';
 import '../../l10n/app_localizations.dart';
+import '../../project/java_generator.dart';
 
 class AiChatPanel extends StatefulWidget {
   AiChatPanel({
     super.key,
     required this.controller,
     required this.onClose,
+    this.showHeader = true,
+    this.compact = false,
+    this.onExpand,
     AiClient? client,
   }) : client = client ?? AiClient();
 
   final EditorController controller;
   final VoidCallback onClose;
+
+  /// The full-screen host already draws an app bar, so it hides this header to
+  /// avoid two stacked title bars.
+  final bool showHeader;
+
+  /// Compact mode embeds the chat in a small window: the chat list and the
+  /// extra toolbar chips are hidden so the conversation and input fit.
+  final bool compact;
+
+  /// Opens the chat in its full-size view. Shown as a button in compact mode.
+  final VoidCallback? onExpand;
+
   final AiClient client;
 
   @override
@@ -36,18 +56,67 @@ class _AiChatPanelState extends State<AiChatPanel> {
   String? _error;
   Timer? _timer;
   int _elapsedSeconds = 0;
-  final Map<AiChatMessage, String> _translations = <AiChatMessage, String>{};
-  final Set<AiChatMessage> _showTranslation = <AiChatMessage>{};
+  final Map<AiChatMessage, Map<String, String>> _translations =
+      <AiChatMessage, Map<String, String>>{};
+  final Map<AiChatMessage, String> _shownTranslation = <AiChatMessage, String>{};
   final Set<AiChatMessage> _translating = <AiChatMessage>{};
+  final Map<AiChatMessage, String> _translationTargets = <AiChatMessage, String>{};
+  final Map<AiChatMessage, DateTime> _translationStarted = <AiChatMessage, DateTime>{};
+  final Set<AiChatMessage> _translationCancelled = <AiChatMessage>{};
+  Timer? _translationTicker;
+  List<String> _suggestions = const <String>[];
+  bool _suggestionsLoading = false;
+  String? _suggestionsProjectId;
+  int _suggestionsSeconds = 0;
+  Timer? _suggestionTicker;
+  bool _suggestionCheckScheduled = false;
   String? _lastProjectId;
+  int _lastLanguageCount = 0;
+  final List<String> _pendingImages = <String>[]; // base64 (no data: prefix)
+  final Map<String, Uint8List> _imageBytesCache = <String, Uint8List>{};
+  double _chatListWidth = 170;
+  String _accessMode = EditorController.aiAccessConfirm;
+  String _sendKeyMode = EditorController.aiSendCtrlEnter;
+  String _systemPrompt = EditorController.defaultAiSystemPrompt;
+  String _autoTranslateMode = EditorController.aiAutoTranslateOff;
+
+  Uint8List _decodeImage(String b64) {
+    return _imageBytesCache.putIfAbsent(b64, () => base64Decode(b64));
+  }
 
   @override
   void initState() {
     super.initState();
     _lastProjectId = widget.controller.currentProject?.id;
+    _lastLanguageCount = widget.controller.translationLanguages.length;
     widget.controller.addListener(_onControllerChanged);
     _loadModels();
+    _loadAccessMode();
     WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingPrompt());
+    if (widget.compact) {
+      // A small embedded chat is useless without a conversation, so make sure
+      // one is selected the first time it appears.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (widget.controller.activeAiChat == null) {
+          setState(() => widget.controller.createAiChat());
+        }
+      });
+    }
+  }
+
+  Future<void> _loadAccessMode() async {
+    final mode = await widget.controller.readAiAccessMode();
+    final sendMode = await widget.controller.readAiSendKeyMode();
+    final systemPrompt = await widget.controller.readAiSystemPrompt();
+    final autoTranslate = await widget.controller.readAiAutoTranslateMode();
+    if (!mounted) return;
+    setState(() {
+      _accessMode = mode;
+      _sendKeyMode = sendMode;
+      _systemPrompt = systemPrompt;
+      _autoTranslateMode = autoTranslate;
+    });
   }
 
   void _onControllerChanged() {
@@ -56,11 +125,33 @@ class _AiChatPanelState extends State<AiChatPanel> {
     final pid = widget.controller.currentProject?.id;
     if (pid != _lastProjectId) {
       _lastProjectId = pid;
+      _suggestions = const <String>[];
+      _suggestionsProjectId = null;
+      widget.controller.clearAiProjectIndex();
       _loadModels();
+      _loadAccessMode();
     }
+    final languageCount = widget.controller.translationLanguages.length;
+    if (languageCount != _lastLanguageCount) {
+      _lastLanguageCount = languageCount;
+      setState(() {});
+    }
+    _scheduleSuggestionCheck();
+  }
+
+  void _scheduleSuggestionCheck() {
+    if (_suggestionCheckScheduled) return;
+    _suggestionCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _suggestionCheckScheduled = false;
+      if (mounted) _maybeLoadSuggestions();
+    });
   }
 
   void _consumePendingPrompt() {
+    // Prompts are meant for the full chat; the small embedded window must not
+    // steal them (it may be listening at the same time as the full panel).
+    if (widget.compact) return;
     final prompt = widget.controller.takeAiChatPendingPrompt();
     if (prompt == null || !mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -74,6 +165,8 @@ class _AiChatPanelState extends State<AiChatPanel> {
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     _timer?.cancel();
+    _translationTicker?.cancel();
+    _suggestionTicker?.cancel();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -117,6 +210,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
     if (_selectedModelId != null) {
       await widget.controller.writeAiModel(_selectedModelId!);
     }
+    _maybeLoadSuggestions();
   }
 
   String _modelId({required String name, String? baseUrl}) =>
@@ -164,9 +258,42 @@ class _AiChatPanelState extends State<AiChatPanel> {
     return b.isEmpty ? null : b;
   }
 
+  String? _modelApiKey(String? id) {
+    if (id == null) return null;
+    for (final m in _customModels) {
+      if (_modelId(name: m.name, baseUrl: m.baseUrl) == id) {
+        final k = (m.apiKey ?? '').trim();
+        return k.isEmpty ? null : k;
+      }
+    }
+    return null;
+  }
+
   String _modelName(String? id) {
     final parsed = EditorController.parseAiModelSelection(id);
     return parsed.name.isEmpty ? (id ?? '') : parsed.name;
+  }
+
+  bool _modelSupportsImageAttachments(String? id) {
+    final name = _modelName(id).toLowerCase();
+    const hints = <String>[
+      'llava',
+      'vision',
+      'moondream',
+      'minicpm-v',
+      'bakllava',
+      'llama3.2-vision',
+      'pixtral',
+      'qwen2-vl',
+      'qwen2.5-vl',
+      'qwen-vl',
+      'gemma3',
+      'cogvlm',
+      'internvl',
+      'phi-3-vision',
+      'phi3-vision',
+    ];
+    return hints.any(name.contains);
   }
 
   bool _isCustomModelId(String? id) {
@@ -202,9 +329,12 @@ class _AiChatPanelState extends State<AiChatPanel> {
     final id = _selectedModelId;
     if (!_isCustomModelId(id)) return;
     final parsed = EditorController.parseAiModelSelection(id);
+    final existing = _customModels.where((m) => _modelId(name: m.name, baseUrl: m.baseUrl) == id).toList();
+    final existingKey = existing.isNotEmpty ? (existing.first.apiKey ?? '') : '';
     final nameController = TextEditingController(text: parsed.name);
     final urlController = TextEditingController(text: parsed.baseUrl ?? '');
-    final result = await showDialog<({String name, String url})>(
+    final keyController = TextEditingController(text: existingKey);
+    final result = await showDialog<({String name, String url, String key})>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(ctx.tr('Edit model')),
@@ -232,6 +362,31 @@ class _AiChatPanelState extends State<AiChatPanel> {
                   isDense: true,
                 ),
               ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(ctx.tr('OpenRouter')),
+                  onPressed: () {
+                    urlController.text = 'https://openrouter.ai/api/v1';
+                    if (nameController.text.trim().isEmpty) {
+                      nameController.text = 'openai/gpt-4o-mini';
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: keyController,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: ctx.tr('API key (optional)'),
+                  hintText: ctx.tr('Leave empty if not required'),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
             ],
           ),
         ),
@@ -244,6 +399,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
             onPressed: () => Navigator.of(ctx).pop((
               name: nameController.text.trim(),
               url: urlController.text.trim(),
+              key: keyController.text.trim(),
             )),
             child: Text(ctx.tr('Save')),
           ),
@@ -252,13 +408,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
     );
     nameController.dispose();
     urlController.dispose();
+    keyController.dispose();
     if (result == null || result.name.trim().isEmpty) return;
     final newBaseUrl = result.url.trim().isEmpty ? null : result.url.trim();
+    final newApiKey = result.key.trim().isEmpty ? null : result.key.trim();
     await widget.controller.updateCustomAiModel(
       oldName: parsed.name,
       oldBaseUrl: parsed.baseUrl,
       newName: result.name.trim(),
       newBaseUrl: newBaseUrl,
+      newApiKey: newApiKey,
     );
     final custom = await widget.controller.readCustomAiModels();
     if (!mounted) return;
@@ -514,7 +673,8 @@ class _AiChatPanelState extends State<AiChatPanel> {
   Future<void> _addCustomModel() async {
     final nameController = TextEditingController();
     final urlController = TextEditingController();
-    final result = await showDialog<({String name, String url})>(
+    final keyController = TextEditingController();
+    final result = await showDialog<({String name, String url, String key})>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(ctx.tr('Add model')),
@@ -543,6 +703,31 @@ class _AiChatPanelState extends State<AiChatPanel> {
                   isDense: true,
                 ),
               ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(ctx.tr('OpenRouter')),
+                  onPressed: () {
+                    urlController.text = 'https://openrouter.ai/api/v1';
+                    if (nameController.text.trim().isEmpty) {
+                      nameController.text = 'openai/gpt-4o-mini';
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: keyController,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: ctx.tr('API key (optional)'),
+                  hintText: ctx.tr('Leave empty if not required'),
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
             ],
           ),
         ),
@@ -555,6 +740,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
             onPressed: () => Navigator.of(ctx).pop((
               name: nameController.text.trim(),
               url: urlController.text.trim(),
+              key: keyController.text.trim(),
             )),
             child: Text(ctx.tr('Add')),
           ),
@@ -563,9 +749,11 @@ class _AiChatPanelState extends State<AiChatPanel> {
     );
     nameController.dispose();
     urlController.dispose();
+    keyController.dispose();
     if (result == null || result.name.trim().isEmpty) return;
     final baseUrl = result.url.trim().isEmpty ? null : result.url.trim();
-    await widget.controller.addCustomAiModel(name: result.name.trim(), baseUrl: baseUrl);
+    final apiKey = result.key.trim().isEmpty ? null : result.key.trim();
+    await widget.controller.addCustomAiModel(name: result.name.trim(), baseUrl: baseUrl, apiKey: apiKey);
     final custom = await widget.controller.readCustomAiModels();
     if (!mounted) return;
     final id = _modelId(name: result.name.trim(), baseUrl: baseUrl);
@@ -588,7 +776,28 @@ class _AiChatPanelState extends State<AiChatPanel> {
     });
   }
 
-  String _buildPrompt(AiChatSession chat, String userText) {
+  Future<List<Map<String, dynamic>>> _searchProjectIndex(String query) async {
+    final project = widget.controller.currentProject;
+    if (project == null || query.trim().isEmpty) return const [];
+    if ((widget.controller.aiProjectIndex ?? '').trim().isEmpty) return const [];
+    try {
+      return await widget.client.searchProjectIndex(
+        projectId: project.id,
+        query: query,
+        limit: 6,
+        authToken: widget.controller.authToken,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  String _buildPrompt(
+    AiChatSession chat,
+    String userText, {
+    List<AiChatMessage>? history,
+    List<Map<String, dynamic>> indexHits = const <Map<String, dynamic>>[],
+  }) {
     final buf = StringBuffer();
     final ctxPath = widget.controller.aiChatContextPath;
     final ctxSource = widget.controller.aiChatContextSource;
@@ -607,12 +816,15 @@ class _AiChatPanelState extends State<AiChatPanel> {
       buf.writeln();
     }
     buf.writeln('Conversation:');
-    for (final m in chat.messages) {
+    for (final m in (history ?? chat.messages)) {
       final role = m.role == AiChatRole.user ? 'User' : 'Assistant';
       buf.writeln('$role:');
       buf.writeln(m.content);
       buf.writeln();
     }
+    // The project context goes right before the request: small models lose
+    // long context placed at the very beginning of the prompt.
+    _writeProjectContext(buf, indexHits);
     buf.writeln('User:');
     buf.writeln(userText);
     buf.writeln();
@@ -620,23 +832,341 @@ class _AiChatPanelState extends State<AiChatPanel> {
     return buf.toString();
   }
 
+  void _writeProjectContext(
+    StringBuffer buf,
+    List<Map<String, dynamic>> indexHits,
+  ) {
+    if (indexHits.isNotEmpty) {
+      buf.writeln('Relevant fragments of the indexed project (use them when answering):');
+      for (final hit in indexHits) {
+        final path = (hit['path'] ?? '').toString();
+        final from = hit['startLine'];
+        final to = hit['endLine'];
+        buf.writeln('--- $path${from != null ? ' (lines $from-$to)' : ''} ---');
+        var text = (hit['text'] ?? '').toString();
+        if (text.length > 4000) text = '${text.substring(0, 4000)}\n...';
+        buf.writeln(text);
+      }
+      buf.writeln();
+    } else {
+      final index = widget.controller.aiProjectIndex;
+      if (index != null && index.trim().isNotEmpty) {
+        buf.writeln('Indexed project context (use it when answering):');
+        buf.writeln(index);
+        buf.writeln();
+      } else if (_accessMode == EditorController.aiAccessFull) {
+        buf.write(_projectOutline());
+      }
+    }
+    final project = widget.controller.currentProject;
+    if (project != null) {
+      buf.writeln(
+        'Project hint: this is a JavaFX project (Java + FXML + CSS), '
+        'build tool: ${project.buildTool}. Do not ask which programming '
+        'language or framework the project uses.',
+      );
+      buf.writeln();
+    }
+  }
+
+  /// File tree and scene sources sent to the assistant when full access is
+  /// enabled. Bounded so a huge project cannot blow up the request.
+  String _projectOutline() {
+    final p = widget.controller.currentProject;
+    if (p == null) return '';
+    final buf = StringBuffer();
+    buf.writeln('Full project access is enabled.');
+    buf.writeln('Project: ${p.name} (${p.package}), main class ${p.mainClass}.');
+    final paths = <String>{
+      for (final f in JavaGenerator.generate(p, applyOverrides: false)) f.path,
+      ...p.sourceOverrides.keys,
+    }.toList()
+      ..sort();
+    buf.writeln('Project files:');
+    for (final path in paths.take(80)) {
+      buf.writeln('- $path');
+    }
+    for (final scene in p.scenes.take(8)) {
+      buf.writeln('Scene "${scene.name}" (${scene.controllerClass ?? ''}):');
+      final fxml = scene.fxml;
+      buf.writeln('```xml');
+      buf.writeln(fxml.length > 4000 ? '${fxml.substring(0, 4000)}\n...' : fxml);
+      buf.writeln('```');
+    }
+    buf.writeln();
+    return buf.toString();
+  }
+
+  void _newChat() {
+    widget.controller.createAiChat();
+    setState(() {});
+  }
+
+  void _maybeLoadSuggestions() {
+    final project = widget.controller.currentProject;
+    final chat = widget.controller.activeAiChat;
+    if (project == null || chat == null || chat.messages.isNotEmpty) return;
+    if (_suggestionsLoading) return;
+    if (_suggestionsProjectId == project.id && _suggestions.isNotEmpty) return;
+    final cached = widget.controller.aiProjectSuggestions(project.id);
+    if (cached != null && cached.isNotEmpty) {
+      setState(() {
+        _suggestionsProjectId = project.id;
+        _suggestions = cached;
+      });
+      return;
+    }
+    _generateSuggestions(project.id);
+  }
+
+  Future<void> _generateSuggestions(String projectId, {bool force = false}) async {
+    if (_suggestionsLoading) return;
+    if (!force) {
+      final cached = widget.controller.aiProjectSuggestions(projectId);
+      if (cached != null && cached.isNotEmpty) return;
+    }
+    final modelId = _selectedModelId;
+    if (modelId == null) return;
+    setState(() {
+      _suggestionsLoading = true;
+      _suggestionsProjectId = projectId;
+      _suggestions = const <String>[];
+      _suggestionsSeconds = 0;
+    });
+    _suggestionTicker?.cancel();
+    _suggestionTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _suggestionsSeconds++);
+    });
+    try {
+      await widget.controller.awaitAiProjectIndex();
+      // The AI service keeps indexes in memory, so after its restart the
+      // project has to be indexed again before it can suggest anything.
+      if (!await widget.client.hasProjectIndex(
+        projectId: projectId,
+        authToken: widget.controller.authToken,
+      )) {
+        await widget.controller.indexProjectForAi();
+      }
+      final language = widget.controller.isRussian ? 'Russian' : 'English';
+      final modelName = _modelName(modelId);
+      List<String> items = const <String>[];
+      try {
+        // The AI service builds the suggestions from the stored project index.
+        items = await widget.client.generateProjectSuggestions(
+          projectId: projectId,
+          model: modelName,
+          language: language,
+          authToken: widget.controller.authToken,
+        );
+      } catch (_) {
+        items = const <String>[];
+      }
+      if (items.isEmpty) {
+        // Fallback for custom model servers: ask the selected model directly.
+        final index = widget.controller.aiProjectIndex ?? '';
+        final bounded =
+            index.length > 12000 ? '${index.substring(0, 12000)}\n...' : index;
+        final prompt = 'You help inside a JavaFX project editor. Read the project '
+            'index and suggest what should be added or improved in this project next.\n'
+            'Reply in $language. Give exactly 4 short suggestions, one per line, '
+            'without numbering, bullets or explanations. Each suggestion must be an '
+            'actionable request the user can send to the assistant '
+            '(max 70 characters).\n\n'
+            'Project index:\n$bounded';
+        final raw = await widget.client.generate(
+          model: modelName,
+          prompt: prompt,
+          baseUrl: _modelBaseUrl(modelId),
+          authToken: widget.controller.authToken,
+          modelApiKey: _modelApiKey(modelId),
+        );
+        items = _parseSuggestions(raw);
+      }
+      if (items.isEmpty) return;
+      widget.controller.setAiProjectSuggestions(projectId, items);
+      if (!mounted) return;
+      setState(() {
+        if (widget.controller.currentProject?.id == projectId) {
+          _suggestions = items;
+        }
+      });
+    } catch (_) {
+      // Suggestions are best-effort.
+    } finally {
+      _suggestionTicker?.cancel();
+      _suggestionTicker = null;
+      if (mounted) setState(() => _suggestionsLoading = false);
+    }
+  }
+
+  List<String> _parseSuggestions(String raw) {
+    final out = <String>[];
+    for (final line in raw.split('\n')) {
+      var value = line.trim();
+      if (value.isEmpty) continue;
+      value = value.replaceFirst(RegExp(r'^[-*•\d]+[.)]?\s*'), '').trim();
+      if (value.length < 3) continue;
+      if (value.length > 90) value = '${value.substring(0, 90)}...';
+      if (out.contains(value)) continue;
+      out.add(value);
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  void _useSuggestion(String suggestion) {
+    _input.text = suggestion;
+    _input.selection =
+        TextSelection.collapsed(offset: suggestion.length);
+    setState(() {});
+  }
+
+  Widget _suggestionsView() {
+    final theme = Theme.of(context);
+    final project = widget.controller.currentProject;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.auto_awesome,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    context.tr('Project suggestions'),
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ),
+                if (project != null)
+                  IconButton(
+                    tooltip: context.tr('Refresh suggestions'),
+                    onPressed: _suggestionsLoading
+                        ? null
+                        : () => _generateSuggestions(project.id, force: true),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_suggestionsLoading)
+              Row(
+                children: <Widget>[
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${context.tr('Analyzing the project...')} '
+                    '$_suggestionsSeconds ${context.tr('sec')}',
+                  ),
+                ],
+              )
+            else if (_suggestions.isEmpty)
+              Text(
+                context.tr('No suggestions yet.'),
+                style: theme.textTheme.bodySmall,
+              )
+            else ...<Widget>[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final suggestion in _suggestions)
+                    ActionChip(
+                      avatar: const Icon(Icons.auto_awesome, size: 14),
+                      label: Text(suggestion),
+                      onPressed: () => _useSuggestion(suggestion),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                context.tr('Tap a suggestion to insert it into the input.'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: true,
+        withData: true,
+      );
+      if (result == null) return;
+      final picked = <String>[];
+      for (final f in result.files) {
+        final bytes = f.bytes;
+        if (bytes == null || bytes.isEmpty) continue;
+        if (bytes.length > 6 * 1024 * 1024) {
+          if (mounted) {
+            setState(() => _error = context.tr('Image is too large (max 6 MB).'));
+          }
+          continue;
+        }
+        picked.add(base64Encode(bytes));
+        if (_pendingImages.length + picked.length >= 4) break;
+      }
+      if (picked.isEmpty || !mounted) return;
+      setState(() {
+        _pendingImages.addAll(picked.take(4 - _pendingImages.length));
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    }
+  }
+
+  void _removePendingImage(int index) {
+    if (index < 0 || index >= _pendingImages.length) return;
+    setState(() => _pendingImages.removeAt(index));
+  }
+
   Future<void> _send([String? textOverride]) async {
     final modelId = _selectedModelId;
     final text = (textOverride ?? _input.text).trim();
-    if (modelId == null || text.isEmpty || _busy) return;
-    final model = _modelName(modelId);
-    final baseUrl = _modelBaseUrl(modelId);
+    if (modelId == null || _busy) return;
+    if (text.isEmpty && _pendingImages.isEmpty) return;
     final chat = widget.controller.activeAiChat;
     if (chat == null) return;
+    final images = List<String>.from(_pendingImages);
+    final promptText = text.isEmpty
+        ? (Localizations.localeOf(context).languageCode == 'ru'
+            ? 'Опиши прикреплённое изображение.'
+            : 'Describe the attached image.')
+        : text;
     setState(() {
       _error = null;
-      _busy = true;
-      _elapsedSeconds = 0;
+      _pendingImages.clear();
     });
     if (textOverride == null) _input.clear();
     widget.controller.addAiChatMessage(
       chat.id,
-      AiChatMessage(role: AiChatRole.user, content: text, timestamp: DateTime.now()),
+      AiChatMessage(
+        role: AiChatRole.user,
+        content: text,
+        timestamp: DateTime.now(),
+        images: images,
+      ),
     );
     final assistant = AiChatMessage(
       role: AiChatRole.assistant,
@@ -644,22 +1174,58 @@ class _AiChatPanelState extends State<AiChatPanel> {
       timestamp: DateTime.now(),
     );
     widget.controller.addAiChatMessage(chat.id, assistant);
+    final indexHits = await _searchProjectIndex(promptText);
+    await _runGeneration(
+      chat: chat,
+      assistant: assistant,
+      promptText: promptText,
+      images: images,
+      indexHits: indexHits,
+    );
+  }
+
+  Future<void> _runGeneration({
+    required AiChatSession chat,
+    required AiChatMessage assistant,
+    required String promptText,
+    required List<String> images,
+    List<AiChatMessage>? history,
+    List<Map<String, dynamic>> indexHits = const <Map<String, dynamic>>[],
+  }) async {
+    final modelId = _selectedModelId;
+    if (modelId == null || _busy) return;
+    final model = _modelName(modelId);
+    final baseUrl = _modelBaseUrl(modelId);
+    setState(() {
+      _error = null;
+      _busy = true;
+      _elapsedSeconds = 0;
+    });
     _scrollToBottom();
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _elapsedSeconds++);
     });
     try {
-      final prompt = _buildPrompt(chat, text);
+      await widget.controller.awaitAiProjectIndex();
+      final prompt = _buildPrompt(
+        chat,
+        promptText,
+        history: history,
+        indexHits: indexHits,
+      );
       var received = false;
       await for (final chunk in widget.client.generateStream(
         model: model,
         prompt: prompt,
         baseUrl: baseUrl,
         authToken: widget.controller.authToken,
+        modelApiKey: _modelApiKey(modelId),
+        images: images.isEmpty ? null : images,
         system:
-            'You are a helpful coding assistant inside a graphical editor. '
-            'Answer clearly. When providing corrected or example code, include it in fenced code blocks.',
+            '${_systemPrompt.trim().isEmpty ? EditorController.defaultAiSystemPrompt : _systemPrompt.trim()} '
+            '${_accessMode == EditorController.aiAccessFull ? 'You have full access to the project: use the project outline in the prompt to stay consistent with its files.' : 'The user reviews and confirms every change before it is applied to a document.'} '
+            'The project context is included in the prompt: rely on it and never ask the user for details (programming language, framework, build tool, file structure) that it already contains.',
       )) {
         if (!mounted) return;
         received = true;
@@ -668,47 +1234,20 @@ class _AiChatPanelState extends State<AiChatPanel> {
         setState(() {});
         _scrollToBottom();
       }
-      _timer?.cancel();
-      _timer = null;
-      if (!mounted) return;
       if (!received && assistant.content.trim().isEmpty) {
-        assistant.content = '(empty response)';
+        assistant.content = context.tr('(empty response)');
+        widget.controller.notifyAiChatsChanged();
+      } else if (assistant.role == AiChatRole.assistant &&
+          assistant.content.trim().isNotEmpty) {
+        await _maybeAutoTranslate(assistant);
       }
-      widget.controller.persistAiChats();
-      widget.controller.notifyAiChatsChanged();
-      setState(() => _busy = false);
-      _scrollToBottom();
-    } on AiException catch (e) {
-      _timer?.cancel();
-      _timer = null;
-      if (!mounted) return;
-      if (assistant.content.trim().isEmpty) {
-        assistant.content = 'Error: ${e.message}';
-      } else {
-        _error = e.message;
-      }
-      widget.controller.persistAiChats();
-      widget.controller.notifyAiChatsChanged();
-      setState(() => _busy = false);
     } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
       _timer?.cancel();
-      _timer = null;
-      if (!mounted) return;
-      if (assistant.content.trim().isEmpty) {
-        assistant.content = 'Error: $e';
-      } else {
-        _error = e.toString();
-      }
+      if (mounted) setState(() => _busy = false);
       widget.controller.persistAiChats();
-      widget.controller.notifyAiChatsChanged();
-      setState(() => _busy = false);
     }
-  }
-
-  void _newChat() {
-    widget.controller.createAiChat(seedFromContext: false);
-    setState(() {});
-    _scrollToBottom();
   }
 
   List<String> _extractCodeBlocks(String text) {
@@ -738,49 +1277,75 @@ class _AiChatPanelState extends State<AiChatPanel> {
     return Container(
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
-        border: Border(right: BorderSide(color: theme.dividerColor)),
+        border: widget.compact
+            ? null
+            : Border(right: BorderSide(color: theme.dividerColor)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: theme.dividerColor)),
-              color: isDark
-                  ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.25)
-                  : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-            ),
-            child: Row(
-              children: <Widget>[
-                const Icon(Icons.chat_bubble_outline, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    context.tr('AI chats'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
+          if (widget.showHeader)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: theme.dividerColor)),
+                color: isDark
+                    ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.25)
+                    : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+              ),
+              child: Row(
+                children: <Widget>[
+                  const Icon(Icons.chat_bubble_outline, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      context.tr(widget.compact ? 'AI chat' : 'AI chats'),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                IconButton(
-                  tooltip: context.tr('Close'),
-                  icon: const Icon(Icons.close, size: 18),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: widget.onClose,
-                ),
-              ],
+                  if (widget.compact)
+                    IconButton(
+                      tooltip: context.tr('New chat'),
+                      icon: const Icon(Icons.add_comment_outlined, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() => controller.createAiChat()),
+                    ),
+                  if (widget.compact && widget.onExpand != null)
+                    IconButton(
+                      tooltip: context.tr('Expand'),
+                      icon: const Icon(Icons.open_in_full, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () {
+                        if (_input.text.trim().isNotEmpty) {
+                          widget.controller
+                              .setAiChatPendingPrompt(_input.text);
+                        }
+                        widget.onExpand!();
+                      },
+                    )
+                  else
+                    IconButton(
+                      tooltip: context.tr('Close'),
+                      icon: const Icon(Icons.close, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: widget.onClose,
+                    ),
+                ],
+              ),
             ),
-          ),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Container(
-                  width: 150,
-                  decoration: BoxDecoration(
-                    border: Border(right: BorderSide(color: theme.dividerColor)),
-                  ),
-                  child: Column(
+                if (!widget.compact)
+                SizedBox(
+                  width: _chatListWidth,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border(right: BorderSide(color: theme.dividerColor)),
+                    ),
+                    child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
                       Padding(
@@ -855,6 +1420,29 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       ),
                     ],
                   ),
+                  ),
+                ),
+                if (!widget.compact)
+                MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onHorizontalDragUpdate: (d) {
+                      setState(() {
+                        _chatListWidth = (_chatListWidth + d.delta.dx).clamp(120.0, 360.0);
+                      });
+                    },
+                    child: SizedBox(
+                      width: 8,
+                      child: Center(
+                        child: Container(
+                          width: 1,
+                          height: double.infinity,
+                          color: Theme.of(context).dividerColor,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
                 Expanded(
                   child: Column(
@@ -862,7 +1450,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
                     children: <Widget>[
                       Padding(
                         padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
-                        child: _modelPicker(),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            _modelPicker(),
+                            if (!widget.compact) _modelAttachmentBadge(),
+                            _accessModeChip(),
+                          ],
+                        ),
                       ),
                       if (_error != null)
                         Padding(
@@ -875,7 +1472,9 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       Expanded(
                         child: active == null
                             ? Center(child: Text(context.tr('No chat selected')))
-                            : ListView.builder(
+                            : active.messages.isEmpty
+                                ? _suggestionsView()
+                                : ListView.builder(
                                 controller: _scroll,
                                 padding: const EdgeInsets.all(8),
                                 itemCount: active.messages.length +
@@ -918,22 +1517,137 @@ class _AiChatPanelState extends State<AiChatPanel> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
+                            if (_pendingImages.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: SizedBox(
+                                  height: 64,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: _pendingImages.length,
+                                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                                    itemBuilder: (context, i) {
+                                      final bytes = _decodeImage(_pendingImages[i]);
+                                      return Stack(
+                                        clipBehavior: Clip.none,
+                                        children: <Widget>[
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(8),
+                                            onTap: () {
+                                              showDialog<void>(
+                                                context: context,
+                                                builder: (ctx) => Dialog(
+                                                  clipBehavior: Clip.antiAlias,
+                                                  child: Stack(
+                                                    children: <Widget>[
+                                                      InteractiveViewer(
+                                                        minScale: 0.5,
+                                                        maxScale: 4,
+                                                        child: Image.memory(bytes, fit: BoxFit.contain),
+                                                      ),
+                                                      Positioned(
+                                                        top: 8,
+                                                        right: 8,
+                                                        child: IconButton.filledTonal(
+                                                          onPressed: () => Navigator.of(ctx).pop(),
+                                                          icon: const Icon(Icons.close),
+                                                          tooltip: context.tr('Close'),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                            child: ClipRRect(
+                                              borderRadius: BorderRadius.circular(8),
+                                              child: Image.memory(
+                                                bytes,
+                                                width: 64,
+                                                height: 64,
+                                                fit: BoxFit.cover,
+                                                gaplessPlayback: true,
+                                              ),
+                                            ),
+                                          ),
+                                          Positioned(
+                                            top: -6,
+                                            right: -6,
+                                            child: Material(
+                                              color: theme.colorScheme.surface,
+                                              shape: const CircleBorder(),
+                                              elevation: 1,
+                                              child: InkWell(
+                                                customBorder: const CircleBorder(),
+                                                onTap: () => _removePendingImage(i),
+                                                child: const Padding(
+                                                  padding: EdgeInsets.all(2),
+                                                  child: Icon(Icons.close, size: 14),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: <Widget>[
+                                IconButton.outlined(
+                                  onPressed: _busy ? null : _pickImage,
+                                  icon: const Icon(Icons.add_photo_alternate_outlined, size: 20),
+                                  tooltip: context.tr('Attach image'),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                const SizedBox(width: 8),
                                 Expanded(
-                                  child: TextField(
-                                    controller: _input,
-                                    minLines: 1,
-                                    maxLines: 5,
-                                    decoration: InputDecoration(
-                                      hintText: context.tr('Message AI...'),
-                                      border: const OutlineInputBorder(),
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 10),
+                                  child: Focus(
+                                    onKeyEvent: (node, event) {
+                                      if (event is! KeyDownEvent) {
+                                        return KeyEventResult.ignored;
+                                      }
+                                      final key = event.logicalKey;
+                                      if (key != LogicalKeyboardKey.enter &&
+                                          key != LogicalKeyboardKey.numpadEnter) {
+                                        return KeyEventResult.ignored;
+                                      }
+                                      final pressed = HardwareKeyboard.instance;
+                                      final ctrl = pressed.isControlPressed ||
+                                          pressed.isMetaPressed;
+                                      final shift = pressed.isShiftPressed;
+                                      if (_sendKeyMode == EditorController.aiSendCtrlEnter) {
+                                        if (ctrl) {
+                                          _send();
+                                          return KeyEventResult.handled;
+                                        }
+                                        // Plain Enter inserts a new line.
+                                        return KeyEventResult.ignored;
+                                      }
+                                      // Enter mode: Shift+Enter inserts a new line.
+                                      if (shift) return KeyEventResult.ignored;
+                                      _send();
+                                      return KeyEventResult.handled;
+                                    },
+                                    child: TextField(
+                                      controller: _input,
+                                      minLines: 1,
+                                      maxLines: 5,
+                                      textInputAction: _sendKeyMode == EditorController.aiSendEnter
+                                          ? TextInputAction.send
+                                          : TextInputAction.newline,
+                                      decoration: InputDecoration(
+                                        hintText: _sendKeyMode == EditorController.aiSendEnter
+                                            ? context.tr('Message AI... (Enter to send)')
+                                            : context.tr('Message AI... (Ctrl+Enter to send)'),
+                                        border: const OutlineInputBorder(),
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 10),
+                                      ),
                                     ),
-                                    onSubmitted: (_) => _send(),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
@@ -979,14 +1693,60 @@ class _AiChatPanelState extends State<AiChatPanel> {
     return cyr > 0 && cyr >= lat;
   }
 
-  Future<void> _translateMessage(AiChatMessage msg) async {
+  Future<void> _maybeAutoTranslate(AiChatMessage msg) async {
+    final mode = _autoTranslateMode;
+    if (mode == EditorController.aiAutoTranslateOff) return;
     if (_translating.contains(msg)) return;
-    if (_translations.containsKey(msg)) {
+    if (_translations[msg]?.containsKey(mode) ?? false) {
+      if (mounted) setState(() => _shownTranslation[msg] = mode);
+      return;
+    }
+    if (mode == EditorController.aiAutoTranslateRu &&
+        _isMostlyRussian(msg.content)) {
+      return;
+    }
+    if (mode == EditorController.aiAutoTranslateEn &&
+        !_isMostlyRussian(msg.content)) {
+      return;
+    }
+    await _translateMessage(msg, mode, silent: true);
+  }
+
+  void _ensureTranslationTicker() {
+    if (_translationTicker != null) return;
+    _translationTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _translating.isEmpty) {
+        _translationTicker?.cancel();
+        _translationTicker = null;
+        return;
+      }
+      setState(() {});
+    });
+  }
+
+  int _translationSeconds(AiChatMessage msg) {
+    final started = _translationStarted[msg];
+    return started == null ? 0 : DateTime.now().difference(started).inSeconds;
+  }
+
+  void _cancelTranslation(AiChatMessage msg) {
+    _translationCancelled.add(msg);
+    setState(() {});
+  }
+
+  Future<void> _translateMessage(
+    AiChatMessage msg,
+    String lang, {
+    bool silent = false,
+  }) async {
+    if (_translating.contains(msg)) return;
+    final cached = _translations[msg]?[lang];
+    if (cached != null) {
       setState(() {
-        if (_showTranslation.contains(msg)) {
-          _showTranslation.remove(msg);
+        if (_shownTranslation[msg] == lang) {
+          _shownTranslation.remove(msg);
         } else {
-          _showTranslation.add(msg);
+          _shownTranslation[msg] = lang;
         }
       });
       return;
@@ -995,39 +1755,182 @@ class _AiChatPanelState extends State<AiChatPanel> {
     if (modelId == null) return;
     final model = _modelName(modelId);
     final baseUrl = _modelBaseUrl(modelId);
-    final toRussian = !_isMostlyRussian(msg.content);
-    final prompt = toRussian
-        ? 'Переведи следующий текст на русский язык. Сохрани форматирование, код, списки и имена. Верни только перевод.\n\n${msg.content}'
-        : 'Translate the following text to English. Preserve formatting, code, lists, and names. Return only the translation.\n\n${msg.content}';
+    final target = translationLanguageFor(
+          lang,
+          widget.controller.translationLanguages,
+        )?.englishName ??
+        lang;
+    final prompt =
+        'Translate the following text to $target ($lang). Preserve formatting, code, lists, and names. Return only the translation.\n\n${msg.content}';
+    _translationCancelled.remove(msg);
     setState(() {
       _translating.add(msg);
+      _translationTargets[msg] = lang;
+      _translationStarted[msg] = DateTime.now();
+      (_translations[msg] ??= <String, String>{})[lang] = '';
+      _shownTranslation[msg] = lang;
     });
+    _ensureTranslationTicker();
+    final buffer = StringBuffer();
     try {
-      final translated = await widget.client.generate(
+      await for (final chunk in widget.client.generateStream(
         model: model,
         prompt: prompt,
         baseUrl: baseUrl,
-      );
+        authToken: widget.controller.authToken,
+        modelApiKey: _modelApiKey(modelId),
+      )) {
+        if (!mounted || _translationCancelled.contains(msg)) break;
+        buffer.write(chunk);
+        setState(() => _translations[msg]![lang] = buffer.toString());
+      }
       if (!mounted) return;
+      final cancelled = _translationCancelled.contains(msg);
+      final text = buffer.toString().trim();
       setState(() {
-        _translations[msg] = translated.trim();
-        _showTranslation.add(msg);
+        if (cancelled || text.isEmpty) {
+          _translations[msg]?.remove(lang);
+          if (_shownTranslation[msg] == lang) _shownTranslation.remove(msg);
+        } else {
+          _translations[msg]![lang] = text;
+        }
       });
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.toString()),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      setState(() {
+        _translations[msg]?.remove(lang);
+        if (_shownTranslation[msg] == lang) _shownTranslation.remove(msg);
+      });
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString()),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     } finally {
+      _translationCancelled.remove(msg);
       if (mounted) {
         setState(() {
           _translating.remove(msg);
+          _translationTargets.remove(msg);
+          _translationStarted.remove(msg);
         });
       }
     }
+  }
+  static const String _showOriginalValue = '__original__';
+
+  String _translationLanguageLabel(TranslationLanguage language) =>
+      language.localizeName
+          ? context.tr(language.englishName)
+          : language.nativeName;
+
+  Widget _translateButton(AiChatMessage msg) {
+    if (_translating.contains(msg)) {
+      final code = _translationTargets[msg];
+      final language = code == null
+          ? null
+          : translationLanguageFor(
+              code,
+              widget.controller.translationLanguages,
+            );
+      final target = language == null ? '' : _translationLanguageLabel(language);
+      final seconds = _translationSeconds(msg);
+      final label = target.isEmpty
+          ? context.tr('Translating...')
+          : '${context.tr('Translating to')} $target';
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextButton.icon(
+            onPressed: null,
+            icon: const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            label: Text('$label · $seconds ${context.tr('sec')}'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
+          IconButton(
+            tooltip: context.tr('Cancel'),
+            onPressed: () => _cancelTranslation(msg),
+            icon: const Icon(Icons.stop_circle_outlined, size: 16),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      );
+    }
+    final shown = _shownTranslation[msg];
+    return PopupMenuButton<String>(
+      tooltip: context.tr('Translate'),
+      onSelected: (value) {
+        if (value == _showOriginalValue) {
+          setState(() => _shownTranslation.remove(msg));
+        } else {
+          _translateMessage(msg, value);
+        }
+      },
+      itemBuilder: (context) => <PopupMenuEntry<String>>[
+        if (shown != null)
+          PopupMenuItem<String>(
+            value: _showOriginalValue,
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.visibility_off_outlined, size: 16),
+                const SizedBox(width: 8),
+                Text(context.tr('Show original')),
+              ],
+            ),
+          ),
+        for (final language in widget.controller.translationLanguages)
+          PopupMenuItem<String>(
+            value: language.code,
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  (_translations[msg]?.containsKey(language.code) ?? false)
+                      ? Icons.check
+                      : Icons.translate,
+                  size: 16,
+                  color: shown == language.code
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+                const SizedBox(width: 8),
+                Text(_translationLanguageLabel(language)),
+              ],
+            ),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              shown != null ? Icons.visibility_off_outlined : Icons.translate,
+              size: 14,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              shown != null
+                  ? context.tr('Show original')
+                  : context.tr('Translate'),
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const Icon(Icons.arrow_drop_down, size: 16),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildMessage(BuildContext context, AiChatMessage msg) {
@@ -1038,8 +1941,10 @@ class _AiChatPanelState extends State<AiChatPanel> {
         : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45);
     final align = isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start;
     final blocks = !isUser ? _extractCodeBlocks(msg.content) : const <String>[];
-    final showingTranslation = _showTranslation.contains(msg);
-    final displayedContent = showingTranslation ? (_translations[msg] ?? msg.content) : msg.content;
+    final shownTranslation = _shownTranslation[msg];
+    final displayedContent = shownTranslation != null
+        ? (_translations[msg]?[shownTranslation] ?? msg.content)
+        : msg.content;
     final activeChat = widget.controller.activeAiChat;
     final isStreaming = _busy &&
         !isUser &&
@@ -1058,10 +1963,110 @@ class _AiChatPanelState extends State<AiChatPanel> {
               color: bg,
               borderRadius: BorderRadius.circular(8),
             ),
-            child: (!isUser && msg.content.trim().isEmpty && _busy)
-                ? _ThinkingIndicator(elapsedSeconds: _elapsedSeconds)
-                : _AssistantMessageContent(text: displayedContent),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (msg.images.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(bottom: msg.content.trim().isEmpty ? 0 : 8),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        for (final img in msg.images)
+                          Builder(builder: (context) {
+                            final bytes = _decodeImage(img);
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () {
+                                showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => Dialog(
+                                    clipBehavior: Clip.antiAlias,
+                                    child: Stack(
+                                      children: <Widget>[
+                                        InteractiveViewer(
+                                          minScale: 0.5,
+                                          maxScale: 4,
+                                          child: Image.memory(bytes, fit: BoxFit.contain),
+                                        ),
+                                        Positioned(
+                                          top: 8,
+                                          right: 8,
+                                          child: IconButton.filledTonal(
+                                            onPressed: () => Navigator.of(ctx).pop(),
+                                            icon: const Icon(Icons.close),
+                                            tooltip: context.tr('Close'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.memory(
+                                  bytes,
+                                  width: 140,
+                                  height: 140,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    width: 140,
+                                    height: 140,
+                                    color: theme.colorScheme.surfaceContainerHighest,
+                                    alignment: Alignment.center,
+                                    child: const Icon(Icons.broken_image_outlined),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                      ],
+                    ),
+                  ),
+                if (!isUser && msg.content.trim().isEmpty && _busy)
+                  _ThinkingIndicator(elapsedSeconds: _elapsedSeconds)
+                else if (msg.content.trim().isNotEmpty && !(isUser && msg.content == '[image]' && msg.images.isNotEmpty))
+                  _AssistantMessageContent(text: displayedContent),
+              ],
+            ),
           ),
+          if (msg.hasVersions)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left, size: 16),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                    tooltip: context.tr('Previous version'),
+                    onPressed: !_busy && msg.activeVersion > 0
+                        ? () => _switchMessageVersion(msg, msg.activeVersion - 1)
+                        : null,
+                  ),
+                  Text(
+                    '${msg.activeVersion + 1}/${msg.versions.length}',
+                    style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right, size: 16),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                    tooltip: context.tr('Next version'),
+                    onPressed: !_busy && msg.activeVersion < msg.versions.length - 1
+                        ? () => _switchMessageVersion(msg, msg.activeVersion + 1)
+                        : null,
+                  ),
+                ],
+              ),
+            ),
           if (!isUser && msg.content.trim().isNotEmpty && !isStreaming)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -1087,34 +2092,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                     ),
                   ),
-                  TextButton.icon(
-                    onPressed: _translating.contains(msg)
-                        ? null
-                        : () => _translateMessage(msg),
-                    icon: _translating.contains(msg)
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.translate, size: 14),
-                    label: Text(
-                      _translating.contains(msg)
-                          ? context.tr('Translating...')
-                          : showingTranslation
-                              ? context.tr('Show original')
-                              : _isMostlyRussian(msg.content)
-                                  ? context.tr('Translate to English')
-                                  : context.tr('Translate to Russian'),
-                    ),
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                  ),
+                  _translateButton(msg),
                   if (blocks.isNotEmpty && widget.controller.aiChatApply != null)
                     FilledButton.icon(
-                      onPressed: () => widget.controller.applyAiFixResult(blocks.last),
+                      onPressed: () async {
+                        if (_accessMode == EditorController.aiAccessConfirm) {
+                          final ok = await _confirmAiApply();
+                          if (!ok || !mounted) return;
+                        }
+                        widget.controller.applyAiFixResult(blocks.last);
+                      },
                       icon: const Icon(Icons.check, size: 14),
                       label: Text(context.tr('Apply to editor')),
                       style: FilledButton.styleFrom(
@@ -1125,7 +2112,448 @@ class _AiChatPanelState extends State<AiChatPanel> {
                 ],
               ),
             ),
+          if (isUser && msg.content.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: <Widget>[
+                  TextButton.icon(
+                    onPressed: _busy ? null : () => _editUserMessage(msg),
+                    icon: const Icon(Icons.edit_outlined, size: 14),
+                    label: Text(context.tr('Edit')),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _busy
+                        ? null
+                        : () {
+                            _input.text = msg.content;
+                            _input.selection = TextSelection.collapsed(offset: _input.text.length);
+                          },
+                    icon: const Icon(Icons.refresh, size: 14),
+                    label: Text(context.tr('Reuse')),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
+      ),
+    );
+  }
+
+  Widget _accessModeChip() {
+    final full = _accessMode == EditorController.aiAccessFull;
+    final theme = Theme.of(context);
+    final color = full ? theme.colorScheme.primary : theme.colorScheme.outline;
+    final label = full
+        ? context.tr('Full access')
+        : context.tr('With confirmation');
+    return Tooltip(
+      message: context.tr('AI chat settings'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: _showAccessModeDialog,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: color.withValues(alpha: 0.4)),
+            color: full
+                ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
+                : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                full ? Icons.verified_user_outlined : Icons.fact_check_outlined,
+                size: 13,
+                color: full ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: full ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAccessModeDialog() async {
+    var selection = _accessMode;
+    var sendKey = _sendKeyMode;
+    var autoTranslate = _autoTranslateMode;
+    final promptController = TextEditingController(text: _systemPrompt);
+    final result = await showDialog<({String access, String sendKey, String prompt, String autoTranslate})>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setLocal) {
+            Widget option({
+              required bool selected,
+              required IconData icon,
+              required String title,
+              required String subtitle,
+              required VoidCallback onTap,
+            }) {
+              return ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Icon(
+                  selected ? Icons.radio_button_checked : Icons.radio_button_off,
+                  color: selected ? Theme.of(ctx).colorScheme.primary : null,
+                ),
+                title: Row(
+                  children: <Widget>[
+                    Icon(icon, size: 16),
+                    const SizedBox(width: 6),
+                    Flexible(child: Text(title)),
+                  ],
+                ),
+                subtitle: Text(subtitle),
+                selected: selected,
+                onTap: onTap,
+              );
+            }
+
+            return AlertDialog(
+              title: Text(ctx.tr('AI chat settings')),
+              content: SizedBox(
+                width: 500,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        ctx.tr('Choose how the assistant may change project documents.'),
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 8),
+                      option(
+                        selected: selection == EditorController.aiAccessConfirm,
+                        icon: Icons.fact_check_outlined,
+                        title: ctx.tr('Edits with confirmation'),
+                        subtitle: ctx.tr('Every change is applied only after you confirm it. Safer default.'),
+                        onTap: () => setLocal(() => selection = EditorController.aiAccessConfirm),
+                      ),
+                      option(
+                        selected: selection == EditorController.aiAccessFull,
+                        icon: Icons.verified_user_outlined,
+                        title: ctx.tr('Full project access'),
+                        subtitle: ctx.tr('The assistant sees the project structure and applies changes without asking.'),
+                        onTap: () => setLocal(() => selection = EditorController.aiAccessFull),
+                      ),
+                      const Divider(height: 20),
+                      Text(
+                        ctx.tr('Send message with'),
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 8),
+                      option(
+                        selected: sendKey == EditorController.aiSendCtrlEnter,
+                        icon: Icons.keyboard_outlined,
+                        title: ctx.tr('Ctrl+Enter'),
+                        subtitle: ctx.tr('Enter inserts a new line. Ctrl+Enter sends the message.'),
+                        onTap: () => setLocal(() => sendKey = EditorController.aiSendCtrlEnter),
+                      ),
+                      option(
+                        selected: sendKey == EditorController.aiSendEnter,
+                        icon: Icons.keyboard_return_outlined,
+                        title: ctx.tr('Enter'),
+                        subtitle: ctx.tr('Enter sends the message. Shift+Enter inserts a new line.'),
+                        onTap: () => setLocal(() => sendKey = EditorController.aiSendEnter),
+                      ),
+                      const Divider(height: 20),
+                      Text(
+                        ctx.tr('Auto-translate replies'),
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        value: autoTranslate == EditorController.aiAutoTranslateOff ||
+                                widget.controller.translationLanguages
+                                    .any((l) => l.code == autoTranslate)
+                            ? autoTranslate
+                            : EditorController.aiAutoTranslateOff,
+                        isDense: true,
+                        decoration: const InputDecoration(border: OutlineInputBorder()),
+                        items: <DropdownMenuItem<String>>[
+                          DropdownMenuItem<String>(
+                            value: EditorController.aiAutoTranslateOff,
+                            child: Text(ctx.tr('Off')),
+                          ),
+                          for (final language in widget.controller.translationLanguages)
+                            DropdownMenuItem<String>(
+                              value: language.code,
+                              child: Text(
+                                language.localizeName
+                                    ? ctx.tr(language.englishName)
+                                    : language.nativeName,
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) => setLocal(() => autoTranslate = v ?? EditorController.aiAutoTranslateOff),
+                      ),
+                      const Divider(height: 20),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              ctx.tr('System prompt'),
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              promptController.text = EditorController.defaultAiSystemPrompt;
+                              setLocal(() {});
+                            },
+                            child: Text(ctx.tr('Reset to default')),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: promptController,
+                        minLines: 4,
+                        maxLines: 10,
+                        decoration: InputDecoration(
+                          border: const OutlineInputBorder(),
+                          hintText: ctx.tr('System prompt for the assistant...'),
+                          isDense: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(ctx.tr('Cancel')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop((
+                    access: selection,
+                    sendKey: sendKey,
+                    prompt: promptController.text,
+                    autoTranslate: autoTranslate,
+                  )),
+                  child: Text(ctx.tr('Save')),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (result == null) {
+      promptController.dispose();
+      return;
+    }
+    await widget.controller.writeAiAccessMode(result.access);
+    await widget.controller.writeAiSendKeyMode(result.sendKey);
+    await widget.controller.writeAiSystemPrompt(result.prompt);
+    await widget.controller.writeAiAutoTranslateMode(result.autoTranslate);
+    final savedPrompt = await widget.controller.readAiSystemPrompt();
+    promptController.dispose();
+    if (!mounted) return;
+    setState(() {
+      _accessMode = result.access;
+      _sendKeyMode = result.sendKey;
+      _systemPrompt = savedPrompt;
+      _autoTranslateMode = result.autoTranslate;
+    });
+  }
+
+  void _switchMessageVersion(AiChatMessage msg, int version) {
+    final chat = widget.controller.activeAiChat;
+    if (chat == null) return;
+    widget.controller.setAiChatMessageVersion(chat.id, msg, version);
+    final idx = chat.messages.indexWhere((m) => identical(m, msg));
+    if (idx < 0) return;
+    // Keep user prompt and its answer on the same version when possible.
+    if (msg.role == AiChatRole.user) {
+      for (var i = idx + 1; i < chat.messages.length; i++) {
+        final m = chat.messages[i];
+        if (m.role == AiChatRole.assistant) {
+          if (version >= 0 && version < m.versions.length) {
+            widget.controller.setAiChatMessageVersion(chat.id, m, version);
+          }
+          break;
+        }
+        if (m.role == AiChatRole.user) break;
+      }
+    } else {
+      for (var i = idx - 1; i >= 0; i--) {
+        final m = chat.messages[i];
+        if (m.role == AiChatRole.user) {
+          if (version >= 0 && version < m.versions.length) {
+            widget.controller.setAiChatMessageVersion(chat.id, m, version);
+          }
+          break;
+        }
+        if (m.role == AiChatRole.assistant) break;
+      }
+    }
+  }
+
+  Future<void> _editUserMessage(AiChatMessage msg) async {
+    final chat = widget.controller.activeAiChat;
+    if (chat == null) return;
+    final textController = TextEditingController(text: msg.content);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Edit message')),
+        content: SizedBox(
+          width: 520,
+          child: TextField(
+            controller: textController,
+            minLines: 3,
+            maxLines: 10,
+            autofocus: true,
+            decoration: InputDecoration(
+              border: const OutlineInputBorder(),
+              hintText: ctx.tr('Message...'),
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(ctx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(textController.text),
+            child: Text(ctx.tr('Save')),
+          ),
+        ],
+      ),
+    );
+    textController.dispose();
+    if (result == null) return;
+    final next = result.trim();
+    if (next.isEmpty || next == msg.content) return;
+    if (_busy) return;
+
+    // Keep the old prompt as a version, add edited prompt as a new version.
+    msg.addVersion(next, select: true);
+
+    // Find paired assistant response (next assistant message after this one).
+    final msgIndex = chat.messages.indexWhere((m) => identical(m, msg));
+    AiChatMessage? assistant;
+    if (msgIndex >= 0) {
+      for (var i = msgIndex + 1; i < chat.messages.length; i++) {
+        if (chat.messages[i].role == AiChatRole.assistant) {
+          assistant = chat.messages[i];
+          break;
+        }
+        if (chat.messages[i].role == AiChatRole.user) break;
+      }
+    }
+    if (assistant == null) {
+      assistant = AiChatMessage(
+        role: AiChatRole.assistant,
+        content: '',
+        timestamp: DateTime.now(),
+      );
+      widget.controller.addAiChatMessage(chat.id, assistant);
+    } else {
+      assistant.addVersion('', select: true);
+      widget.controller.notifyAiChatsChanged();
+    }
+
+    final history = msgIndex >= 0
+        ? chat.messages.take(msgIndex).toList(growable: false)
+        : <AiChatMessage>[];
+
+    widget.controller.persistAiChats();
+    final indexHits = await _searchProjectIndex(next);
+    await _runGeneration(
+      chat: chat,
+      assistant: assistant,
+      promptText: next,
+      images: msg.images,
+      history: history,
+      indexHits: indexHits,
+    );
+  }
+
+  Future<bool> _confirmAiApply() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Apply changes?')),
+        content: Text(ctx.tr(
+            'The assistant code will replace the content of the current document. Continue?')),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(ctx.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(ctx.tr('Apply')),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
+  Widget _modelAttachmentBadge() {
+    final supported = _modelSupportsImageAttachments(_selectedModelId);
+    final theme = Theme.of(context);
+    final color = supported ? theme.colorScheme.primary : theme.colorScheme.outline;
+    final text = supported
+        ? context.tr('Attachments: images (PNG, JPG, WEBP, GIF)')
+        : context.tr('Attachments: images not supported by this model');
+    return Tooltip(
+      message: text,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
+          color: supported
+              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.35)
+              : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              supported ? Icons.image_outlined : Icons.hide_image_outlined,
+              size: 14,
+              color: color,
+            ),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 260),
+              child: Text(
+                text,
+                style: TextStyle(fontSize: 11, color: color),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

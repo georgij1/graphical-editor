@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import '../../editor/editor_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../project/project.dart';
+import '../../project/default_app_icon.dart';
 
 const Map<String, IconData> kProjectIcons = <String, IconData>{
   'folder': Icons.folder_copy_outlined,
@@ -32,15 +33,59 @@ const Map<String, IconData> kProjectIcons = <String, IconData>{
 IconData projectIconData(String? key) =>
     kProjectIcons[key] ?? Icons.folder_copy_outlined;
 
+Future<String> iconKeyToDataUrl(String key, {double size = 256}) async {
+  final icon = kProjectIcons[key] ?? Icons.widgets_rounded;
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  final s = size;
+  final bg = Paint()..color = const Color(0xFF4F46E5);
+  canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, s, s), Radius.circular(s * 0.22)), bg);
+  final tp = TextPainter(textDirection: TextDirection.ltr)
+    ..text = TextSpan(
+      text: String.fromCharCode(icon.codePoint),
+      style: TextStyle(
+        fontSize: s * 0.52,
+        fontFamily: icon.fontFamily,
+        package: icon.fontPackage,
+        color: Colors.white,
+      ),
+    )
+    ..layout();
+  tp.paint(canvas, Offset((s - tp.width) / 2, (s - tp.height) / 2));
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(s.toInt(), s.toInt());
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  final bytes = data!.buffer.asUint8List();
+  return 'data:image/png;base64,${base64Encode(bytes)}';
+}
+
+Future<Uint8List> resizeIconBytes(Uint8List bytes, {int maxSide = 256}) async {
+  try {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: maxSide);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) return bytes;
+    return data.buffer.asUint8List();
+  } catch (_) {
+    return bytes;
+  }
+}
+
 bool isCustomProjectIcon(String? key) =>
     key != null && key.startsWith('data:image');
 
+final Map<String, Uint8List> _decodedIconCache = <String, Uint8List>{};
+
 Uint8List? decodeCustomProjectIcon(String? key) {
   if (!isCustomProjectIcon(key)) return null;
-  final comma = key!.indexOf(',');
+  final cached = _decodedIconCache[key!];
+  if (cached != null) return cached;
+  final comma = key.indexOf(',');
   if (comma < 0 || comma == key.length - 1) return null;
   try {
-    return base64Decode(key.substring(comma + 1));
+    final bytes = base64Decode(key.substring(comma + 1));
+    _decodedIconCache[key] = bytes;
+    return bytes;
   } catch (_) {
     return null;
   }
@@ -56,6 +101,7 @@ Widget projectIconWidget(String? key, {double size = 18, Color? color}) {
         width: size,
         height: size,
         fit: BoxFit.contain,
+        gaplessPlayback: true,
         errorBuilder: (_, _, _) =>
             Icon(Icons.folder_copy_outlined, size: size, color: color),
       ),
@@ -86,6 +132,36 @@ Future<String?> showIconPickerDialog(
                   spacing: 8,
                   runSpacing: 8,
                   children: <Widget>[
+                    Tooltip(
+                      message: context.tr('Default icon'),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => Navigator.of(ctx).pop(kDefaultAppIconDataUrl),
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: currentIcon == kDefaultAppIconDataUrl
+                                ? theme.colorScheme.primaryContainer
+                                : null,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: currentIcon == kDefaultAppIconDataUrl
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.outlineVariant,
+                            ),
+                          ),
+                          padding: const EdgeInsets.all(4),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Image.memory(
+                              decodeCustomProjectIcon(kDefaultAppIconDataUrl)!,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                     for (final entry in kProjectIcons.entries)
                       InkWell(
                         borderRadius: BorderRadius.circular(8),
@@ -142,7 +218,7 @@ Future<String?> showIconPickerDialog(
                             border: Border.all(color: theme.colorScheme.primary),
                           ),
                           padding: const EdgeInsets.all(4),
-                          child: Image.memory(customBytes, fit: BoxFit.cover),
+                          child: Image.memory(customBytes, fit: BoxFit.cover, gaplessPlayback: true),
                         ),
                       ),
                     Tooltip(
@@ -156,26 +232,19 @@ Future<String?> showIconPickerDialog(
                           );
                           if (result == null || result.files.isEmpty) return;
                           final file = result.files.first;
-                          final bytes = file.bytes;
+                          var bytes = file.bytes;
                           if (bytes == null || bytes.isEmpty) return;
-                          if (bytes.length > 512 * 1024) {
+                          if (bytes.length > 2 * 1024 * 1024) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                                content: Text(context.tr('Icon is too large (max 512 KB).')),
+                                content: Text(context.tr('Icon is too large (max 2 MB).')),
                                 behavior: SnackBarBehavior.floating,
                               ));
                             }
                             return;
                           }
-                          final ext = (file.extension ?? 'png').toLowerCase();
-                          final mime = switch (ext) {
-                            'jpg' || 'jpeg' => 'image/jpeg',
-                            'gif' => 'image/gif',
-                            'webp' => 'image/webp',
-                            _ => 'image/png',
-                          };
-                          final dataUrl =
-                              'data:$mime;base64,${base64Encode(bytes)}';
+                          bytes = await resizeIconBytes(bytes, maxSide: 256);
+                          final dataUrl = 'data:image/png;base64,${base64Encode(bytes)}';
                           if (ctx.mounted) Navigator.of(ctx).pop(dataUrl);
                         },
                         child: Container(
@@ -442,7 +511,7 @@ class _IconStudioDialogState extends State<_IconStudioDialog> {
                                   children: <Widget>[
                                     if (_baseImage != null)
                                       Positioned.fill(
-                                        child: Image.memory(_baseImage!, fit: BoxFit.cover),
+                                        child: Image.memory(_baseImage!, fit: BoxFit.cover, gaplessPlayback: true),
                                       ),
                                     if (_iconKey != 'none')
                                       Center(

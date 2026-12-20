@@ -4,6 +4,7 @@ import com.example.aiservice.security.JwtService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -40,7 +41,7 @@ public class AiController {
         return auth.substring(7).trim();
     }
 
-    private ResponseEntity<?> unauthorized() {
+    private ResponseEntity<Object> unauthorized() {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Not authenticated."));
     }
 
@@ -78,15 +79,24 @@ public class AiController {
 
     @PostMapping(value = "/generate")
     @Operation(summary = "Generate AI response via Ollama")
-    public ResponseEntity<?> generate(@RequestHeader(value = "Authorization", required = false) String auth,
-                                      @RequestBody Map<String, Object> body) {
-        if (!isAuthenticated(auth)) return unauthorized();
+    public void generate(@RequestHeader(value = "Authorization", required = false) String auth,
+                         @RequestBody Map<String, Object> body,
+                         jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        if (!isAuthenticated(auth)) {
+            response.setStatus(HttpStatus.UNAUTHORIZED.value());
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.getWriter().write("{\"error\":\"Not authenticated.\"}");
+            return;
+        }
         boolean stream = body != null && Boolean.TRUE.equals(body.get("stream"));
         String jsonBody;
         try {
             jsonBody = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(body == null ? Map.of() : body);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Invalid request body"));
+            response.setStatus(HttpStatus.BAD_REQUEST.value());
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.getWriter().write("{\"error\":\"Invalid request body\"}");
+            return;
         }
 
         HttpRequest req = HttpRequest.newBuilder()
@@ -99,37 +109,45 @@ public class AiController {
         if (!stream) {
             try {
                 HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-                return ResponseEntity.status(resp.statusCode())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(resp.body());
+                response.setStatus(resp.statusCode());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.getOutputStream().write(resp.body().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } catch (Exception e) {
-                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", "Cannot reach Ollama: " + e.getMessage()));
+                response.setStatus(HttpStatus.BAD_GATEWAY.value());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.getOutputStream().write(("{\"error\":\"Cannot reach Ollama: " + String.valueOf(e.getMessage()).replace("\"", "'") + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
+            return;
         }
 
         try {
             HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
             if (resp.statusCode() != 200) {
                 String errBody;
-                try (InputStream is = resp.body()) { errBody = new String(is.readAllBytes()); }
-                return ResponseEntity.status(resp.statusCode()).contentType(MediaType.APPLICATION_JSON).body(errBody);
+                try (InputStream is = resp.body()) { errBody = new String(is.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
+                response.setStatus(resp.statusCode());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.getOutputStream().write(errBody.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                return;
             }
-            StreamingResponseBody streamBody = outputStream -> {
-                try (InputStream is = resp.body(); OutputStream os = outputStream) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = is.read(buf)) != -1) {
-                        os.write(buf, 0, n);
-                        os.flush();
-                    }
-                } catch (IOException ignored) {
+            response.setStatus(200);
+            response.setContentType("application/x-ndjson");
+            response.setCharacterEncoding("UTF-8");
+            try (InputStream is = resp.body(); OutputStream os = response.getOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                    os.flush();
                 }
-            };
-            return ResponseEntity.ok()
-                    .contentType(MediaType.parseMediaType("application/x-ndjson"))
-                    .body(streamBody);
+            } catch (IOException ignored) {
+            }
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", "Cannot reach Ollama: " + e.getMessage()));
+            if (!response.isCommitted()) {
+                response.setStatus(HttpStatus.BAD_GATEWAY.value());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.getOutputStream().write(("{\"error\":\"Cannot reach Ollama: " + String.valueOf(e.getMessage()).replace("\"", "'") + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
         }
     }
 }

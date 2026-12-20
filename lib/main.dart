@@ -41,7 +41,10 @@ class _FxmlEditorAppState extends State<FxmlEditorApp> {
             'dark' => ThemeMode.dark,
             _ => ThemeMode.system,
           },
-          supportedLocales: AppLocalizations.supportedLocales,
+          supportedLocales: <Locale>{
+            ...AppLocalizations.supportedLocales,
+            _controller.locale,
+          },
           localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
             AppLocalizations.delegate,
             GlobalMaterialLocalizations.delegate,

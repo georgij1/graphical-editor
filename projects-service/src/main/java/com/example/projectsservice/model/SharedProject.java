@@ -21,6 +21,15 @@ public class SharedProject {
     public int revision = 1;
     public String buildTool = "maven";
     public String aiModel;
+    public String aiAccessMode;
+    public String aiProjectIndex;
+    public String aiProjectIndexAt;
+    public String emptyStateIcon;
+    public String emptyStateTitle;
+    public String emptyStateBackground;
+    public String emptyStateForeground;
+    public Boolean emptyStateAiChatOpen;
+    public List<String> emptyStateCustomIcons = new ArrayList<>();
     public List<Map<String, Object>> aiCustomModels = new ArrayList<>();
     public List<String> aiHiddenModels = new ArrayList<>();
     public boolean aiHiddenDefaultsSeeded = false;

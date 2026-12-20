@@ -156,6 +156,71 @@ public class ProjectController {
         } else if (existing != null) {
             p.aiModel = existing.aiModel;
         }
+        Object aiAccessMode = body.get("aiAccessMode");
+        if (aiAccessMode != null && !String.valueOf(aiAccessMode).trim().isEmpty()) {
+            p.aiAccessMode = String.valueOf(aiAccessMode).trim();
+        } else if (existing != null) {
+            p.aiAccessMode = existing.aiAccessMode;
+        }
+        Object aiProjectIndex = body.get("aiProjectIndex");
+        if (aiProjectIndex != null && !String.valueOf(aiProjectIndex).isEmpty()) {
+            p.aiProjectIndex = String.valueOf(aiProjectIndex);
+        } else if (existing != null) {
+            p.aiProjectIndex = existing.aiProjectIndex;
+        }
+        Object aiProjectIndexAt = body.get("aiProjectIndexAt");
+        if (aiProjectIndexAt != null && !String.valueOf(aiProjectIndexAt).trim().isEmpty()) {
+            p.aiProjectIndexAt = String.valueOf(aiProjectIndexAt).trim();
+        } else if (existing != null) {
+            p.aiProjectIndexAt = existing.aiProjectIndexAt;
+        }
+        if (body.containsKey("emptyStateIcon")) {
+            String value = str(body, "emptyStateIcon").trim();
+            p.emptyStateIcon = value.isEmpty() ? null : value;
+        } else if (existing != null) {
+            p.emptyStateIcon = existing.emptyStateIcon;
+        }
+        if (body.containsKey("emptyStateTitle")) {
+            String value = str(body, "emptyStateTitle").trim();
+            p.emptyStateTitle = value.isEmpty() ? null : value;
+        } else if (existing != null) {
+            p.emptyStateTitle = existing.emptyStateTitle;
+        }
+        if (body.containsKey("emptyStateBackground")) {
+            String value = str(body, "emptyStateBackground").trim();
+            p.emptyStateBackground = value.isEmpty() ? null : value;
+        } else if (existing != null) {
+            p.emptyStateBackground = existing.emptyStateBackground;
+        }
+        if (body.containsKey("emptyStateForeground")) {
+            String value = str(body, "emptyStateForeground").trim();
+            p.emptyStateForeground = value.isEmpty() ? null : value;
+        } else if (existing != null) {
+            p.emptyStateForeground = existing.emptyStateForeground;
+        }
+        if (body.containsKey("emptyStateAiChatOpen")) {
+            Object value = body.get("emptyStateAiChatOpen");
+            p.emptyStateAiChatOpen = value instanceof Boolean
+                ? (Boolean) value
+                : Boolean.parseBoolean(String.valueOf(value));
+        } else if (existing != null) {
+            p.emptyStateAiChatOpen = existing.emptyStateAiChatOpen;
+        }
+        if (body.containsKey("emptyStateCustomIcons")) {
+            p.emptyStateCustomIcons = new ArrayList<>();
+            Object rawIcons = body.get("emptyStateCustomIcons");
+            if (rawIcons instanceof List) {
+                for (Object item : (List<?>) rawIcons) {
+                    if (item == null) continue;
+                    String value = String.valueOf(item).trim();
+                    if (!value.isEmpty() && !p.emptyStateCustomIcons.contains(value)) {
+                        p.emptyStateCustomIcons.add(value);
+                    }
+                }
+            }
+        } else if (existing != null && existing.emptyStateCustomIcons != null) {
+            p.emptyStateCustomIcons = existing.emptyStateCustomIcons;
+        }
         Object aiCustomModels = body.get("aiCustomModels");
         if (aiCustomModels instanceof List) {
             p.aiCustomModels = new ArrayList<>();

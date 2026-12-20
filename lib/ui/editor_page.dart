@@ -12,7 +12,6 @@ import 'widgets/ai_fix_panel.dart';
 import 'widgets/inspector_panel.dart';
 import 'widgets/outline_panel.dart';
 import 'widgets/palette_panel.dart';
-import 'widgets/profile_dialog.dart';
 import 'widgets/project_panel.dart';
 import 'widgets/project_settings_dialog.dart';
 import 'widgets/settings_dialog.dart';
@@ -473,7 +472,6 @@ class _EditorPageState extends State<EditorPage> {
         onSelected: (value) {
           switch (value) {
             case 'profile':
-              showProfileDialog(context, controller: _controller);
             case 'settings':
               showSettingsDialog(context, controller: _controller);
             case 'download':
@@ -501,7 +499,7 @@ class _EditorPageState extends State<EditorPage> {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                context.tr('Profile'),
+                context.tr('Settings'),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
@@ -555,6 +553,36 @@ class _EditorPageState extends State<EditorPage> {
           return LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 1040;
+              if (_controller.aiChatFullScreen && _controller.aiChatPanelOpen) {
+                return Scaffold(
+                  appBar: AppBar(
+                    automaticallyImplyLeading: false,
+                    titleSpacing: 16,
+                    elevation: 0,
+                    scrolledUnderElevation: 0,
+                    surfaceTintColor: Colors.transparent,
+                    shadowColor: Colors.transparent,
+                    backgroundColor: Theme.of(context).colorScheme.surface,
+                    title: Row(children: [
+                      const Icon(Icons.auto_awesome),
+                      const SizedBox(width: 8),
+                      Text(context.tr('AI chat')),
+                    ]),
+                    actions: [
+                      IconButton(
+                        tooltip: context.tr('Close'),
+                        onPressed: _controller.closeAiChatPanel,
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  body: AiChatPanel(
+                    controller: _controller,
+                    onClose: _controller.closeAiChatPanel,
+                    showHeader: false,
+                  ),
+                );
+              }
               return Scaffold(
                 appBar: AppBar(
                   titleSpacing: 12,
@@ -697,21 +725,82 @@ class _EditorPageState extends State<EditorPage> {
                 body: _ShortcutScope(
                   controller: _controller,
                   onSave: _save,
-                  child: wide
-                      ? _WideLayout(
-                          controller: _controller,
-                          onShowCode: _showCode,
-                          onOpen: _open,
-                          onSave: _save,
-                          onDownload: _download,
-                        )
-                      : _NarrowLayout(
-                          controller: _controller,
-                          onOpen: _open,
-                          onSave: _save,
-                          onDownload: _download,
-                          onShowCode: _showCode,
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: wide
+                            ? _WideLayout(
+                                controller: _controller,
+                                onShowCode: _showCode,
+                                onOpen: _open,
+                                onSave: _save,
+                                onDownload: _download,
+                              )
+                            : _NarrowLayout(
+                                controller: _controller,
+                                onOpen: _open,
+                                onSave: _save,
+                                onDownload: _download,
+                                onShowCode: _showCode,
+                              ),
+                      ),
+                      if (_controller.projectSectionsDragMode)
+                        Positioned(
+                          top: 10,
+                          left: 0,
+                          right: 0,
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 620),
+                              child: Material(
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(24),
+                              color: Theme.of(context).colorScheme.primaryContainer,
+                              child: Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 14,
+                                  right: 6,
+                                  top: 2,
+                                  bottom: 2,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.drag_indicator,
+                                      size: 18,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onPrimaryContainer,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      context.tr(
+                                        'Drag to reorder, drag a title or ⇆ onto the other panel.',
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onPrimaryContainer,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    TextButton(
+                                      onPressed: () => _controller
+                                          .setProjectSectionsDragMode(false),
+                                      child: Text(context.tr('Done')),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
+                      ),
+                    ],
+                  ),
                 ),
                 // The status bar describes an open document, so it stays hidden on the
                 // project picker. The validation strip above it reports build
@@ -966,6 +1055,353 @@ class _OpenTabsBarState extends State<_OpenTabsBar> {
 }
 
 
+class _SectionItem {
+  const _SectionItem({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.child,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+  final Widget child;
+}
+
+/// Vertical list used while the "drag sections on screen" mode is on.
+///
+/// The sections are reordered with Flutter's battle-tested
+/// [ReorderableListView] instead of hand rolled drag targets: the drag starts
+/// only from the grip handle, so the panels themselves stay interactive.
+class _SectionReorderList extends StatelessWidget {
+  const _SectionReorderList({
+    required this.controller,
+    required this.projectId,
+    required this.items,
+    this.zone,
+  });
+
+  final EditorController controller;
+  final String projectId;
+  final List<_SectionItem> items;
+
+  /// `left`/`right` while the wide layout is shown, so a section can be moved
+  /// between the two panels. Null in the narrow layout (single list).
+  final String? zone;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final count = items.length;
+    if (count == 0) return const SizedBox.shrink();
+
+    Widget list() {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          const gap = 6.0;
+          final available = constraints.maxHeight.isFinite && constraints.maxHeight > 0
+              ? constraints.maxHeight
+              : 480.0;
+          final itemHeight =
+              ((available - gap * (count - 1)) / count).clamp(90.0, 10000.0).toDouble();
+          return ReorderableListView.builder(
+            padding: EdgeInsets.zero,
+            buildDefaultDragHandles: false,
+            itemCount: count,
+            proxyDecorator: (child, index, animation) => Material(
+              elevation: 8,
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(6),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+            onReorder: (oldIndex, newIndex) {
+              final ids = [for (final item in items) item.id];
+              if (oldIndex < 0 || oldIndex >= ids.length) return;
+              var target = newIndex;
+              if (oldIndex < target) target -= 1;
+              target = target.clamp(0, ids.length - 1);
+              if (oldIndex == target) return;
+              final moved = ids.removeAt(oldIndex);
+              ids.insert(target, moved);
+              controller.applyProjectSettingsSectionOrder(projectId, ids);
+            },
+            itemBuilder: (context, index) {
+              final item = items[index];
+              final onColor = theme.colorScheme.onPrimaryContainer;
+
+              final moveChip = Tooltip(
+                message: context.tr('Move to the other panel'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withValues(alpha: 0.20),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Icon(Icons.swap_horiz, size: 16, color: onColor),
+                ),
+              );
+
+              final moveFeedback = Material(
+                elevation: 8,
+                color: theme.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(Icons.swap_horiz, size: 16, color: onColor),
+                      const SizedBox(width: 6),
+                      Text(
+                        item.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: onColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+
+              final headerTitle = Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      item.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: onColor,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      item.icon,
+                      size: 16,
+                      color: onColor.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ],
+              );
+
+              return SizedBox(
+                key: ValueKey<String>(item.id),
+                height: itemHeight,
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: index == count - 1 ? 0 : gap),
+                  child: Container(
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: theme.colorScheme.primary.withValues(alpha: 0.4),
+                      ),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Container(
+                          color: theme.colorScheme.primaryContainer,
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: Row(
+                            children: <Widget>[
+                              ReorderableDragStartListener(
+                                index: index,
+                                child: Tooltip(
+                                  message: context.tr('Drag section'),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: Icon(
+                                      Icons.drag_indicator,
+                                      size: 20,
+                                      color: onColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: zone == null
+                                    ? headerTitle
+                                    : Draggable<String>(
+                                        data: item.id,
+                                        feedback: moveFeedback,
+                                        childWhenDragging: Opacity(
+                                          opacity: 0.35,
+                                          child: headerTitle,
+                                        ),
+                                        child: headerTitle,
+                                      ),
+                              ),
+                              if (zone != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: Draggable<String>(
+                                    data: item.id,
+                                    feedback: moveFeedback,
+                                    childWhenDragging: Opacity(
+                                      opacity: 0.35,
+                                      child: moveChip,
+                                    ),
+                                    child: moveChip,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        Expanded(child: item.child),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+    }
+
+    if (zone == null) return list();
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (details) {
+        final zones = controller.projectSettingsSectionZonesFor(projectId);
+        return zones[details.data] != zone;
+      },
+      onAcceptWithDetails: (details) {
+        controller.setProjectSettingsSectionZone(projectId, details.data, zone!);
+      },
+      builder: (context, candidate, rejected) {
+        final active = candidate.isNotEmpty;
+        return Container(
+          foregroundDecoration: active
+              ? BoxDecoration(
+                  border: Border.all(color: theme.colorScheme.primary, width: 2),
+                  color: theme.colorScheme.primary.withValues(alpha: 0.06),
+                )
+              : null,
+          child: list(),
+        );
+      },
+    );
+  }
+}
+
+String _sectionTitle(BuildContext context, String id) {
+  switch (id) {
+    case 'project_tree':
+      return context.tr('Project');
+    case 'components':
+      return context.tr('Components');
+    case 'outline':
+      return context.tr('Outline');
+    case 'inspector':
+      return context.tr('Inspector');
+    default:
+      return id;
+  }
+}
+
+IconData _sectionIconFor(String id) {
+  switch (id) {
+    case 'project_tree':
+      return Icons.folder_copy_outlined;
+    case 'components':
+      return Icons.widgets;
+    case 'outline':
+      return Icons.account_tree;
+    case 'inspector':
+      return Icons.tune;
+    default:
+      return Icons.view_agenda_outlined;
+  }
+}
+
+Widget _sectionPanel(
+  EditorController controller,
+  String id, {
+  required Future<void> Function() onOpen,
+  required Future<void> Function() onSave,
+  required Future<void> Function() onDownload,
+}) {
+  switch (id) {
+    case 'project_tree':
+      return ProjectPanel(
+        controller: controller,
+        onOpen: onOpen,
+        onSave: onSave,
+        onDownload: onDownload,
+      );
+    case 'components':
+      return PalettePanel(controller: controller);
+    case 'outline':
+      return OutlinePanel(controller: controller);
+    case 'inspector':
+      return InspectorPanel(controller: controller);
+    default:
+      return const SizedBox.shrink();
+  }
+}
+
+/// Placeholder shown in a panel that has no sections while the drag mode is on,
+/// so a section can still be dragged into that panel.
+class _SectionDropZone extends StatelessWidget {
+  const _SectionDropZone({
+    required this.controller,
+    required this.projectId,
+    required this.zone,
+  });
+
+  final EditorController controller;
+  final String projectId;
+  final String zone;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (details) {
+        final zones = controller.projectSettingsSectionZonesFor(projectId);
+        return zones[details.data] != zone;
+      },
+      onAcceptWithDetails: (details) {
+        controller.setProjectSettingsSectionZone(projectId, details.data, zone);
+      },
+      builder: (context, candidate, rejected) {
+        final active = candidate.isNotEmpty;
+        return Container(
+          margin: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: active
+                ? theme.colorScheme.primary.withValues(alpha: 0.10)
+                : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+            border: Border.all(
+              color: theme.colorScheme.primary.withValues(alpha: active ? 0.8 : 0.3),
+              width: active ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            context.tr('Drop a section here'),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _WideLayout extends StatelessWidget {
   const _WideLayout({
     required this.controller,
@@ -988,43 +1424,129 @@ class _WideLayout extends StatelessWidget {
     if (!controller.hasOpenDocument) {
       return CanvasArea(controller: controller, onShowCode: onShowCode);
     }
-    final showLeftPanels = controller.hasOpenFxml;
     return Row(
       children: <Widget>[
-        if (showLeftPanels) ...<Widget>[
-          SizedBox(
-            width: 264,
-            child: DefaultTabController(
-              length: 2,
-              child: Column(
-                children: <Widget>[
-                  TabBar(
-                    tabs: <Widget>[
-                      Tab(
-                        icon: const Icon(Icons.widgets, size: 18),
-                        text: context.tr('Components'),
+        ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final projectId = controller.currentProject?.id;
+              final sections = projectId == null
+                  ? const <String, bool>{}
+                  : controller.projectSettingsSectionsFor(projectId);
+              final order = projectId == null
+                  ? EditorController.projectSettingsSectionIds
+                  : controller.projectSettingsSectionOrderFor(projectId);
+              final zones = projectId == null
+                  ? EditorController.defaultSectionZones()
+                  : controller.projectSettingsSectionZonesFor(projectId);
+              final dragMode = controller.projectSectionsDragMode;
+              final leftIds = <String>[
+                for (final id in order)
+                  if ((sections[id] ?? true) &&
+                      zones[id] == 'left' &&
+                      (dragMode ||
+                          !(projectId != null &&
+                              controller.isProjectSectionHiddenByRules(
+                                projectId,
+                                id,
+                              ))))
+                    id,
+              ];
+              if (leftIds.isEmpty && !dragMode) return const SizedBox.shrink();
+              Widget leftContent;
+              if (dragMode && projectId != null) {
+                leftContent = leftIds.isEmpty
+                    ? _SectionDropZone(
+                        controller: controller,
+                        projectId: projectId,
+                        zone: 'left',
+                      )
+                    : _SectionReorderList(
+                        controller: controller,
+                        projectId: projectId,
+                        zone: 'left',
+                        items: <_SectionItem>[
+                          for (final id in leftIds)
+                            _SectionItem(
+                              id: id,
+                              label: _sectionTitle(context, id),
+                              icon: _sectionIconFor(id),
+                              child: _sectionPanel(
+                                controller,
+                                id,
+                                onOpen: onOpen,
+                                onSave: onSave,
+                                onDownload: onDownload,
+                              ),
+                            ),
+                        ],
+                      );
+              } else if (leftIds.length == 1) {
+                leftContent = _sectionPanel(
+                  controller,
+                  leftIds.first,
+                  onOpen: onOpen,
+                  onSave: onSave,
+                  onDownload: onDownload,
+                );
+              } else {
+                leftContent = DefaultTabController(
+                  key: ValueKey('left-${leftIds.join('|')}'),
+                  length: leftIds.length,
+                  child: Column(
+                    children: <Widget>[
+                      TabBar(
+                        tabs: <Widget>[
+                          for (final id in leftIds)
+                            Tab(
+                              icon: Icon(_sectionIconFor(id), size: 18),
+                              text: _sectionTitle(context, id),
+                            ),
+                        ],
+                        labelStyle: const TextStyle(fontSize: 12),
                       ),
-                      Tab(
-                        icon: const Icon(Icons.account_tree, size: 18),
-                        text: context.tr('Outline'),
+                      Expanded(
+                        child: TabBarView(
+                          children: <Widget>[
+                            for (final id in leftIds)
+                              _sectionPanel(
+                                controller,
+                                id,
+                                onOpen: onOpen,
+                                onSave: onSave,
+                                onDownload: onDownload,
+                              ),
+                          ],
+                        ),
                       ),
                     ],
-                    labelStyle: const TextStyle(fontSize: 12),
                   ),
-                  Expanded(
-                    child: TabBarView(
-                      children: <Widget>[
-                        PalettePanel(controller: controller),
-                        OutlinePanel(controller: controller),
-                      ],
+                );
+              }
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  SizedBox(
+                    width: controller.leftPanelWidth,
+                    child: leftContent,
+                  ),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.resizeColumn,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onHorizontalDragUpdate: (details) {
+                        controller.setLeftPanelWidth(controller.leftPanelWidth + details.delta.dx);
+                      },
+                      child: const SizedBox(
+                        width: 6,
+                        child: Center(child: VerticalDivider(width: 1, thickness: 1)),
+                      ),
                     ),
                   ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
-          const VerticalDivider(width: 1),
-        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1041,12 +1563,49 @@ class _WideLayout extends StatelessWidget {
             ],
           ),
         ),
-        const VerticalDivider(width: 1),
-        _ResizableRightPanel(
-          controller: controller,
-          onOpen: onOpen,
-          onSave: onSave,
-          onDownload: onDownload,
+        ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) {
+            final projectId = controller.currentProject?.id;
+            final sections = projectId == null
+                ? const <String, bool>{}
+                : controller.projectSettingsSectionsFor(projectId);
+            final order = projectId == null
+                ? EditorController.projectSettingsSectionIds
+                : controller.projectSettingsSectionOrderFor(projectId);
+            final zones = projectId == null
+                ? EditorController.defaultSectionZones()
+                : controller.projectSettingsSectionZonesFor(projectId);
+            final rightIds = <String>[
+              for (final id in order)
+                if ((sections[id] ?? true) &&
+                    zones[id] == 'right' &&
+                    (controller.projectSectionsDragMode ||
+                        !(projectId != null &&
+                            controller.isProjectSectionHiddenByRules(
+                              projectId,
+                              id,
+                            ))))
+                  id,
+            ];
+            final showAi = controller.aiChatPanelOpen;
+            if (rightIds.isEmpty && !showAi && !controller.projectSectionsDragMode) {
+              return const SizedBox.shrink();
+            }
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const VerticalDivider(width: 1),
+                _ResizableRightPanel(
+                  controller: controller,
+                  onOpen: onOpen,
+                  onSave: onSave,
+                  onDownload: onDownload,
+                  rightIds: rightIds,
+                ),
+              ],
+            );
+          },
         ),
       ],
     );
@@ -1074,6 +1633,7 @@ class _NarrowLayout extends StatefulWidget {
 
 class _NarrowLayoutState extends State<_NarrowLayout> {
   int _tab = 0;
+  double _bottomHeight = 300;
 
   @override
   Widget build(BuildContext context) {
@@ -1099,55 +1659,138 @@ class _NarrowLayoutState extends State<_NarrowLayout> {
             onShowCode: widget.onShowCode,
           ),
         ),
-        const Divider(height: 1),
-        SizedBox(
-          height: 300,
-          child: DefaultTabController(
-            length: 4,
-            initialIndex: _tab,
-            child: Column(
-              children: <Widget>[
-                TabBar(
-                  onTap: (index) => setState(() => _tab = index),
-                  tabs: <Widget>[
-                    Tab(
-                      icon: const Icon(Icons.folder_copy_outlined, size: 18),
-                      text: context.tr('Project'),
-                    ),
-                    Tab(
-                      icon: const Icon(Icons.widgets, size: 18),
-                      text: context.tr('Components'),
-                    ),
-                    Tab(
-                      icon: const Icon(Icons.account_tree, size: 18),
-                      text: context.tr('Outline'),
-                    ),
-                    Tab(
-                      icon: const Icon(Icons.tune, size: 18),
-                      text: context.tr('Inspector'),
-                    ),
-                  ],
-                  labelStyle: const TextStyle(fontSize: 12),
-                ),
-                Expanded(
-                  child: TabBarView(
-                    controller: null,
-                    children: <Widget>[
-                      ProjectPanel(
-                        controller: widget.controller,
-                        onOpen: widget.onOpen,
-                        onSave: widget.onSave,
-                        onDownload: widget.onDownload,
-                      ),
-                      PalettePanel(controller: widget.controller),
-                      OutlinePanel(controller: widget.controller),
-                      InspectorPanel(controller: widget.controller),
-                    ],
-                  ),
-                ),
-              ],
+        MouseRegion(
+          cursor: SystemMouseCursors.resizeRow,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onVerticalDragUpdate: (details) {
+              setState(() {
+                _bottomHeight = (_bottomHeight - details.delta.dy).clamp(180.0, 700.0);
+              });
+            },
+            child: const SizedBox(
+              height: 8,
+              child: Center(child: Divider(height: 1, thickness: 1)),
             ),
           ),
+        ),
+        ListenableBuilder(
+          listenable: widget.controller,
+          builder: (context, _) {
+            final projectId = widget.controller.currentProject?.id;
+            final sections = projectId == null ? const <String, bool>{} : widget.controller.projectSettingsSectionsFor(projectId);
+            final order = projectId == null ? EditorController.projectSettingsSectionIds : widget.controller.projectSettingsSectionOrderFor(projectId);
+            final tabs = <Tab>[];
+            final views = <Widget>[];
+            for (final id in order) {
+              if (!(sections[id] ?? true)) continue;
+              if (!widget.controller.projectSectionsDragMode &&
+                  projectId != null &&
+                  widget.controller.isProjectSectionHiddenByRules(
+                    projectId,
+                    id,
+                  )) {
+                continue;
+              }
+              switch (id) {
+                case 'project_tree':
+                  tabs.add(Tab(icon: const Icon(Icons.folder_copy_outlined, size: 18), text: context.tr('Project')));
+                  views.add(ProjectPanel(controller: widget.controller, onOpen: widget.onOpen, onSave: widget.onSave, onDownload: widget.onDownload));
+                  break;
+                case 'components':
+                  tabs.add(Tab(icon: const Icon(Icons.widgets, size: 18), text: context.tr('Components')));
+                  views.add(PalettePanel(controller: widget.controller));
+                  break;
+                case 'outline':
+                  tabs.add(Tab(icon: const Icon(Icons.account_tree, size: 18), text: context.tr('Outline')));
+                  views.add(OutlinePanel(controller: widget.controller));
+                  break;
+                case 'inspector':
+                  tabs.add(Tab(icon: const Icon(Icons.tune, size: 18), text: context.tr('Inspector')));
+                  views.add(InspectorPanel(controller: widget.controller));
+                  break;
+              }
+            }
+            if (tabs.isEmpty) return const SizedBox.shrink();
+            if (widget.controller.projectSectionsDragMode && projectId != null) {
+              final ids = <String>[
+                for (final id in order)
+                  if ((sections[id] ?? true) &&
+                      !widget.controller.isProjectSectionHiddenByRules(
+                        projectId,
+                        id,
+                      ))
+                    id,
+              ];
+              String labelFor(String id) {
+                switch (id) {
+                  case 'project_tree':
+                    return context.tr('Project');
+                  case 'components':
+                    return context.tr('Components');
+                  case 'outline':
+                    return context.tr('Outline');
+                  case 'inspector':
+                    return context.tr('Inspector');
+                  default:
+                    return id;
+                }
+              }
+
+              IconData iconFor(String id) {
+                switch (id) {
+                  case 'project_tree':
+                    return Icons.folder_copy_outlined;
+                  case 'components':
+                    return Icons.widgets;
+                  case 'outline':
+                    return Icons.account_tree;
+                  case 'inspector':
+                    return Icons.tune;
+                  default:
+                    return Icons.view_agenda_outlined;
+                }
+              }
+
+              return SizedBox(
+                height: _bottomHeight,
+                child: _SectionReorderList(
+                  controller: widget.controller,
+                  projectId: projectId,
+                  items: <_SectionItem>[
+                    for (var i = 0; i < ids.length; i++)
+                      _SectionItem(
+                        id: ids[i],
+                        label: labelFor(ids[i]),
+                        icon: iconFor(ids[i]),
+                        child: views[i],
+                      ),
+                  ],
+                ),
+              );
+            }
+            final initial = _tab.clamp(0, tabs.length - 1);
+            return SizedBox(
+              height: _bottomHeight,
+              child: DefaultTabController(
+                key: ValueKey('narrow-${tabs.length}-${tabs.map((t)=>t.text).join(',')}'),
+                length: tabs.length,
+                initialIndex: initial,
+                child: Column(
+                  children: <Widget>[
+                    TabBar(
+                      onTap: (index) => setState(() => _tab = index),
+                      tabs: tabs,
+                      labelStyle: const TextStyle(fontSize: 12),
+                    ),
+                    Expanded(
+                      child: TabBarView(children: views),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ],
     );
@@ -1425,12 +2068,14 @@ class _ResizableRightPanel extends StatefulWidget {
     required this.onOpen,
     required this.onSave,
     required this.onDownload,
+    this.rightIds = const <String>['project_tree', 'inspector'],
   });
 
   final EditorController controller;
   final Future<void> Function() onOpen;
   final Future<void> Function() onSave;
   final Future<void> Function() onDownload;
+  final List<String> rightIds;
 
   @override
   State<_ResizableRightPanel> createState() => _ResizableRightPanelState();
@@ -1440,6 +2085,9 @@ class _ResizableRightPanelState extends State<_ResizableRightPanel> {
   bool _hovering = false;
   double? _dragBase;
   double _dragDelta = 0;
+  double _aiWidth = 460;
+  double? _dragBaseAi;
+  double _dragDeltaAi = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -1457,13 +2105,19 @@ class _ResizableRightPanelState extends State<_ResizableRightPanel> {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: (_) {
-                  _dragBase = controller.rightPanelWidth;
+                  _dragBase = showAi ? _aiWidth : controller.rightPanelWidth;
                   _dragDelta = 0;
                 },
                 onHorizontalDragUpdate: (details) {
                   _dragDelta += details.delta.dx;
-                  final base = _dragBase ?? controller.rightPanelWidth;
-                  controller.setRightPanelWidth(base - _dragDelta);
+                  final base = _dragBase ?? (showAi ? _aiWidth : controller.rightPanelWidth);
+                  if (showAi) {
+                    setState(() {
+                      _aiWidth = (base - _dragDelta).clamp(280.0, 900.0);
+                    });
+                  } else {
+                    controller.setRightPanelWidth(base - _dragDelta);
+                  }
                 },
                 child: Container(
                   width: 6,
@@ -1481,27 +2135,85 @@ class _ResizableRightPanelState extends State<_ResizableRightPanel> {
             ),
             if (showAi)
               SizedBox(
-                width: 460,
+                width: _aiWidth,
                 child: AiChatPanel(
                   controller: controller,
                   onClose: controller.closeAiChatPanel,
                 ),
               ),
-            if (showAi) const VerticalDivider(width: 1),
+            if (showAi)
+              MouseRegion(
+                cursor: SystemMouseCursors.resizeColumn,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onHorizontalDragStart: (_) {
+                    _dragBaseAi = controller.rightPanelWidth;
+                    _dragDeltaAi = 0;
+                  },
+                  onHorizontalDragUpdate: (details) {
+                    _dragDeltaAi += details.delta.dx;
+                    final base = _dragBaseAi ?? controller.rightPanelWidth;
+                    controller.setRightPanelWidth(base - _dragDeltaAi);
+                  },
+                  child: const SizedBox(
+                    width: 6,
+                    child: Center(child: VerticalDivider(width: 1, thickness: 1)),
+                  ),
+                ),
+              ),
+            if (widget.rightIds.isNotEmpty || controller.projectSectionsDragMode)
             SizedBox(
               width: controller.rightPanelWidth,
-              child: VerticalSplitView(
-                fraction: controller.treeFraction,
-                onChanged: controller.setTreeFraction,
-                onReset: controller.clearTreeFraction,
-                top: ProjectPanel(
-                  controller: controller,
-                  onOpen: widget.onOpen,
-                  onSave: widget.onSave,
-                  onDownload: widget.onDownload,
-                ),
-                bottom: InspectorPanel(controller: controller),
-              ),
+              child: () {
+                final projectId = controller.currentProject?.id;
+                if (controller.projectSectionsDragMode && projectId != null) {
+                  return widget.rightIds.isEmpty
+                      ? _SectionDropZone(
+                          controller: controller,
+                          projectId: projectId,
+                          zone: 'right',
+                        )
+                      : _SectionReorderList(
+                          controller: controller,
+                          projectId: projectId,
+                          zone: 'right',
+                          items: <_SectionItem>[
+                            for (final id in widget.rightIds)
+                              _SectionItem(
+                                id: id,
+                                label: _sectionTitle(context, id),
+                                icon: _sectionIconFor(id),
+                                child: _sectionPanel(
+                                  controller,
+                                  id,
+                                  onOpen: widget.onOpen,
+                                  onSave: widget.onSave,
+                                  onDownload: widget.onDownload,
+                                ),
+                              ),
+                          ],
+                        );
+                }
+                final right = widget.rightIds;
+                Widget panel(String id) => _sectionPanel(
+                      controller,
+                      id,
+                      onOpen: widget.onOpen,
+                      onSave: widget.onSave,
+                      onDownload: widget.onDownload,
+                    );
+                if (right.length >= 2) {
+                  return VerticalSplitView(
+                    fraction: controller.treeFraction,
+                    onChanged: controller.setTreeFraction,
+                    onReset: controller.clearTreeFraction,
+                    top: panel(right[0]),
+                    bottom: panel(right[1]),
+                  );
+                }
+                if (right.length == 1) return panel(right[0]);
+                return const SizedBox.shrink();
+              }(),
             ),
           ],
         );

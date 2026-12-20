@@ -4,6 +4,8 @@ import 'dart:ui' show Locale, Size;
 
 import 'package:flutter/foundation.dart';
 
+import '../ai/ai_client.dart';
+import '../ai/translation_languages.dart';
 import '../auth/api_client.dart';
 import '../auth/oauth_callback.dart';
 import '../build/build_client.dart';
@@ -23,6 +25,8 @@ import '../project/project_storage.dart';
 import '../render/fx_renderer.dart';
 import 'build_analyzer.dart';
 import 'fx_catalog.dart';
+import '../l10n/app_localizations.dart';
+import '../l10n/custom_language.dart';
 
 enum AuthStatus { loading, signedOut, signedIn }
 
@@ -63,6 +67,9 @@ class EditorController extends ChangeNotifier {
       } catch (_) {}
       try {
         await loadWorkspace();
+      } catch (_) {}
+      try {
+        await refreshCustomLanguages();
       } catch (_) {}
     });
   }
@@ -355,6 +362,8 @@ class EditorController extends ChangeNotifier {
   bool get aiFixPanelOpen => _aiChatPanelOpen;
   bool get aiChatPanelOpen => _aiChatPanelOpen;
   bool _aiChatPanelOpen = false;
+  bool _aiChatFullScreen = false;
+  bool get aiChatFullScreen => _aiChatFullScreen;
 
   String? _aiChatContextPath;
   String? get aiChatContextPath => _aiChatContextPath;
@@ -370,6 +379,221 @@ class EditorController extends ChangeNotifier {
     final p = _aiChatPendingPrompt;
     _aiChatPendingPrompt = null;
     return p;
+  }
+
+  /// Carries a draft typed in the small embedded chat over to the full chat
+  /// when it is expanded.
+  void setAiChatPendingPrompt(String prompt) {
+    _aiChatPendingPrompt = prompt;
+  }
+
+  String? get aiProjectIndex => _currentProject?.aiProjectIndex;
+  DateTime? get aiProjectIndexAt => _currentProject?.aiProjectIndexAt;
+
+  /// Collects the text files of [p] the project index is built from.
+  Map<String, String> _projectFilesForIndex(Project p) {
+    final files = <String, String>{};
+    try {
+      for (final f in JavaGenerator.generate(p, applyOverrides: false)) {
+        files[f.path] = f.content;
+      }
+    } catch (_) {}
+    try {
+      final buildTool = p.buildTool == 'gradle' ? BuildTool.gradle : BuildTool.maven;
+      for (final f in const BuildFiles().generate(p, buildTool)) {
+        files.putIfAbsent(f.path, () => f.content);
+      }
+    } catch (_) {}
+    // Override / real content wins over generated defaults.
+    for (final e in p.sourceOverrides.entries) {
+      files[e.key] = e.value;
+    }
+    for (final scene in p.scenes) {
+      final scenePath = scene.name.endsWith('.fxml') ? scene.name : '${scene.name}.fxml';
+      final path = 'src/main/resources/${p.package.replaceAll('.', '/')}/$scenePath';
+      files.putIfAbsent(path, () => scene.fxml);
+    }
+    return files;
+  }
+
+  /// Builds the index locally. Used when the AI service is unreachable.
+  String _buildLocalProjectIndex(Project p, Map<String, String> files) {
+    final buf = StringBuffer();
+    buf.writeln('Project index');
+    buf.writeln('Name: ${p.name}');
+    buf.writeln('Package: ${p.package}');
+    buf.writeln('Main class: ${p.mainClass}');
+    buf.writeln('Build: ${p.buildTool}');
+    if (p.description.trim().isNotEmpty) {
+      buf.writeln('Description: ${p.description.trim()}');
+    }
+
+    final paths = files.keys.toSet().toList()..sort();
+    buf.writeln('Files (${paths.length}):');
+    for (final path in paths) {
+      buf.writeln('- $path');
+    }
+
+    // Include contents of important text files, bounded.
+    const maxTotal = 60000;
+    const maxFile = 6000;
+    var total = 0;
+    final included = <String>{};
+    bool includeContent(String path, String content) {
+      if (included.contains(path)) return false;
+      final lower = path.toLowerCase();
+      final isText = lower.endsWith('.java') ||
+          lower.endsWith('.fxml') ||
+          lower.endsWith('.xml') ||
+          lower.endsWith('.gradle') ||
+          lower.endsWith('.kts') ||
+          lower.endsWith('.css') ||
+          lower.endsWith('.properties') ||
+          lower.endsWith('.md') ||
+          lower.endsWith('.txt') ||
+          lower.endsWith('.yml') ||
+          lower.endsWith('.yaml') ||
+          lower.endsWith('.gitignore') ||
+          lower.endsWith('.json') ||
+          lower.endsWith('.dart');
+      if (!isText) return false;
+      if (content.trim().isEmpty) return false;
+      if (total >= maxTotal) return false;
+      var body = content;
+      if (body.length > maxFile) {
+        body = '${body.substring(0, maxFile)}\n... [truncated]';
+      }
+      if (total + body.length > maxTotal) {
+        final left = maxTotal - total;
+        if (left < 200) return false;
+        body = '${body.substring(0, left)}\n... [truncated]';
+      }
+      buf.writeln();
+      buf.writeln('--- $path ---');
+      buf.writeln(body);
+      total += body.length;
+      included.add(path);
+      return true;
+    }
+
+    // Priority: scenes, then main/java/fxml, then rest.
+    for (final scene in p.scenes) {
+      includeContent('scenes/${scene.name}.fxml', scene.fxml);
+    }
+    final preferred = paths.where((p0) {
+      final l = p0.toLowerCase();
+      return l.endsWith('.java') || l.endsWith('.fxml') || l.endsWith('pom.xml') || l.endsWith('build.gradle') || l.endsWith('settings.gradle') || l.endsWith('build.gradle.kts') || l.endsWith('settings.gradle.kts');
+    }).toList();
+    for (final path in preferred) {
+      includeContent(path, files[path] ?? '');
+    }
+    for (final path in paths) {
+      includeContent(path, files[path] ?? '');
+    }
+    return buf.toString();
+  }
+
+  /// Builds the project index for the AI chat.
+  ///
+  /// The index is built by the AI service; when it is unreachable the same
+  /// compact index is built locally. It contains the file tree and the
+  /// contents of key text files (bounded).
+  Future<String> indexProjectForAi() async {
+    final p = _currentProject;
+    if (p == null) {
+      notifyListeners();
+      return '';
+    }
+    final files = _projectFilesForIndex(p);
+    String out = '';
+    try {
+      final result = await AiClient().indexProject(
+        payload: <String, dynamic>{
+          'projectId': p.id,
+          'name': p.name,
+          'package': p.package,
+          'mainClass': p.mainClass,
+          'description': p.description,
+          'buildTool': p.buildTool,
+          'files': <Map<String, String>>[
+            for (final entry in files.entries)
+              <String, String>{'path': entry.key, 'content': entry.value},
+          ],
+        },
+        authToken: _token,
+      );
+      out = (result['text'] ?? '').toString();
+    } catch (_) {
+      out = '';
+    }
+    if (out.trim().isEmpty) out = _buildLocalProjectIndex(p, files);
+    final now = DateTime.now();
+    final p2 = _currentProject;
+    if (p2 != null) {
+      p2.aiProjectIndex = out;
+      p2.aiProjectIndexAt = now;
+      unawaited(_persist(explicit: true));
+      _scheduleSharedPublish();
+    }
+    notifyListeners();
+    return out;
+  }
+
+  Future<void>? _autoIndexFuture;
+
+  /// Rebuilds the AI project index in the background when it is missing or
+  /// older than [maxAge]. Called automatically when a project or the AI chat
+  /// is opened, so the index is kept up to date without a button.
+  void ensureAiProjectIndexFresh({
+    Duration maxAge = const Duration(minutes: 5),
+  }) {
+    final p = _currentProject;
+    if (p == null || _autoIndexFuture != null) return;
+    final at = p.aiProjectIndexAt;
+    final fresh = (p.aiProjectIndex ?? '').trim().isNotEmpty &&
+        at != null &&
+        DateTime.now().difference(at) < maxAge;
+    if (fresh) return;
+    _autoIndexFuture = _runAutoProjectIndex();
+    unawaited(_autoIndexFuture);
+  }
+
+  Future<void> _runAutoProjectIndex() async {
+    try {
+      await indexProjectForAi();
+    } finally {
+      _autoIndexFuture = null;
+    }
+  }
+
+  /// Waits until the current project has a usable index, so an AI request
+  /// never goes out without the project context.
+  Future<void> awaitAiProjectIndex() async {
+    final p = _currentProject;
+    if (p == null) return;
+    final running = _autoIndexFuture;
+    if (running != null) {
+      await running;
+      return;
+    }
+    if ((p.aiProjectIndex ?? '').trim().isNotEmpty) return;
+    ensureAiProjectIndexFresh(maxAge: Duration.zero);
+    await _autoIndexFuture;
+  }
+
+  void clearAiProjectIndex() {
+    // Index is stored on the project; switching projects naturally switches it.
+    notifyListeners();
+  }
+
+  final Map<String, List<String>> _aiProjectSuggestions = <String, List<String>>{};
+
+  /// Cached AI suggestions of what to add or improve in [projectId].
+  List<String>? aiProjectSuggestions(String projectId) =>
+      _aiProjectSuggestions[projectId];
+
+  void setAiProjectSuggestions(String projectId, List<String> suggestions) {
+    _aiProjectSuggestions[projectId] = List<String>.unmodifiable(suggestions);
   }
 
   final List<AiChatSession> _aiChats = <AiChatSession>[];
@@ -407,6 +631,7 @@ class EditorController extends ChangeNotifier {
     List<String>? contextErrors,
     void Function(String fixed)? onApply,
     bool newChat = false,
+    bool fullScreen = false,
   }) {
     _aiChatContextPath = contextPath;
     _aiChatContextSource = contextSource;
@@ -417,15 +642,23 @@ class EditorController extends ChangeNotifier {
     if (newChat || _aiChats.isEmpty) {
       createAiChat();
     }
+    _aiChatFullScreen = fullScreen;
     _aiChatPanelOpen = true;
+    ensureAiProjectIndexFresh();
     notifyListeners();
   }
 
   void closeAiFixPanel() => closeAiChatPanel();
 
   void closeAiChatPanel() {
-    if (!_aiChatPanelOpen) return;
+    if (!_aiChatPanelOpen && !_aiChatFullScreen) return;
     _aiChatPanelOpen = false;
+    _aiChatFullScreen = false;
+    notifyListeners();
+  }
+
+  void toggleAiChatFullScreen() {
+    _aiChatFullScreen = !_aiChatFullScreen;
     notifyListeners();
   }
 
@@ -550,6 +783,32 @@ class EditorController extends ChangeNotifier {
 
   void notifyAiChatsChanged() => notifyListeners();
 
+  void updateAiChatMessage(String chatId, AiChatMessage message, String content) {
+    for (final chat in _aiChats) {
+      if (chat.id == chatId) {
+        final idx = chat.messages.indexWhere((m) => identical(m, message));
+        if (idx < 0) return;
+        chat.messages[idx].content = content;
+        _saveAiChats();
+        notifyListeners();
+        return;
+      }
+    }
+  }
+
+  void setAiChatMessageVersion(String chatId, AiChatMessage message, int version) {
+    for (final chat in _aiChats) {
+      if (chat.id == chatId) {
+        final idx = chat.messages.indexWhere((m) => identical(m, message));
+        if (idx < 0) return;
+        chat.messages[idx].selectVersion(version);
+        _saveAiChats();
+        notifyListeners();
+        return;
+      }
+    }
+  }
+
   void persistAiChats() => _saveAiChats();
 
   void _saveAiChats() {
@@ -567,6 +826,9 @@ class EditorController extends ChangeNotifier {
                     'role': m.role == AiChatRole.user ? 'user' : 'assistant',
                     'content': m.content,
                     'ts': m.timestamp.millisecondsSinceEpoch,
+                    if (m.images.isNotEmpty) 'images': m.images,
+                    if (m.versions.length > 1) 'versions': m.versions,
+                    if (m.versions.length > 1) 'activeVersion': m.activeVersion,
                   },
               ],
             },
@@ -612,10 +874,32 @@ class EditorController extends ChangeNotifier {
               ts = int.tryParse(tsVal?.toString() ?? '') ??
                   DateTime.now().millisecondsSinceEpoch;
             }
+            final images = <String>[];
+            final imagesRaw = mm['images'];
+            if (imagesRaw is List) {
+              for (final img in imagesRaw) {
+                final s = img?.toString() ?? '';
+                if (s.isNotEmpty) images.add(s);
+              }
+            }
+            final versions = <String>[];
+            final versionsRaw = mm['versions'];
+            if (versionsRaw is List) {
+              for (final v in versionsRaw) {
+                versions.add(v?.toString() ?? '');
+              }
+            }
+            final activeVersionRaw = mm['activeVersion'];
+            final activeVersion = activeVersionRaw is int
+                ? activeVersionRaw
+                : int.tryParse(activeVersionRaw?.toString() ?? '') ?? 0;
             messages.add(AiChatMessage(
               role: roleStr == 'assistant' ? AiChatRole.assistant : AiChatRole.user,
               content: content,
               timestamp: DateTime.fromMillisecondsSinceEpoch(ts),
+              images: images,
+              versions: versions.isEmpty ? null : versions,
+              activeVersion: activeVersion,
             ));
           }
         }
@@ -1279,27 +1563,173 @@ class EditorController extends ChangeNotifier {
   // ------------------------------------------------------------------------ ui
 
   static const String _languageKey = 'app_lang';
+  static const String _customLanguagesKey = 'custom_languages_v1';
 
-  /// BCP-47 locale used by the whole UI (`en` or `ru`).
+  final List<CustomLanguage> _customLanguages = <CustomLanguage>[];
+  List<CustomLanguage> get customLanguages => List.unmodifiable(_customLanguages);
+
+  bool canManageCustomLanguage(CustomLanguage lang) {
+    if (lang.ownerId.isEmpty && lang.ownerEmail.isEmpty) return true;
+    if (_userId != null && _userId!.isNotEmpty && lang.ownerId == _userId) return true;
+    if (_userEmail != null && _userEmail!.isNotEmpty && lang.ownerEmail == _userEmail) return true;
+    return false;
+  }
+
+  /// BCP-47 locale used by the whole UI (`en`, `ru`, or custom id).
   String get languageCode => _languageCode;
 
-  Locale get locale => Locale(_languageCode);
+  Locale get locale {
+    if (_languageCode.startsWith('custom_')) return const Locale('en');
+    return Locale(_languageCode);
+  }
 
   bool get isRussian => _languageCode == 'ru';
 
+  CustomLanguage? get activeCustomLanguage {
+    for (final l in _customLanguages) {
+      if (l.id == _languageCode) return l;
+    }
+    return null;
+  }
+
+  bool _isSupportedLanguageCode(String code) {
+    if (code == 'en' || code == 'ru') return true;
+    return _customLanguages.any((l) => l.id == code);
+  }
+
+  /// Languages the AI chat can translate to: the interface languages plus the
+  /// custom languages configured for this account.
+  List<TranslationLanguage> get translationLanguages => <TranslationLanguage>[
+        kEnglishLanguage,
+        kRussianLanguage,
+        for (final language in _customLanguages)
+          if (language.id.trim().isNotEmpty && language.name.trim().isNotEmpty)
+            TranslationLanguage(
+              language.id,
+              language.name.trim(),
+              language.name.trim(),
+            ),
+      ];
+
   /// Switches the interface language and persists the choice for later runs.
   Future<void> setLanguage(String code) async {
-    if (code != 'en' && code != 'ru') return;
+    if (!_isSupportedLanguageCode(code)) return;
     if (_languageCode == code) return;
     _languageCode = code;
+    final custom = activeCustomLanguage;
+    AppLocalizations.configureCustomLanguage(
+      code: code.startsWith('custom_') ? code : '',
+      mapping: custom?.mapping ?? const <String, String>{},
+    );
     await _tokenStore.write(_languageKey, code);
     notifyListeners();
   }
 
   Future<void> _loadLanguage() async {
+    await _loadCustomLanguages();
     final stored = await _tokenStore.read(_languageKey);
-    if (stored == null || (stored != 'en' && stored != 'ru')) return;
+    if (stored == null || !_isSupportedLanguageCode(stored)) return;
     _languageCode = stored;
+    final custom = activeCustomLanguage;
+    AppLocalizations.configureCustomLanguage(
+      code: stored.startsWith('custom_') ? stored : '',
+      mapping: custom?.mapping ?? const <String, String>{},
+    );
+    notifyListeners();
+  }
+
+  Future<void> _loadCustomLanguages() async {
+    final raw = await _tokenStore.read(_customLanguagesKey);
+    _customLanguages.clear();
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              _customLanguages.add(CustomLanguage.fromJson(Map<String, dynamic>.from(item)));
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _persistCustomLanguages() async {
+    await _tokenStore.write(
+      _customLanguagesKey,
+      jsonEncode([for (final l in _customLanguages) l.toJson()]),
+    );
+  }
+
+  Future<void> refreshCustomLanguages() async {
+    final token = _token;
+    if (token == null) return;
+    final result = await _api.listCustomLanguages(token);
+    if (!result.isOk || result.value == null) return;
+    // Keep local-only languages, but refresh/insert server-visible ones.
+    final remote = result.value!;
+    final remoteIds = remote.map((e) => e.id).toSet();
+    _customLanguages.removeWhere((l) => l.isPublic && !remoteIds.contains(l.id) && l.ownerId != _userId);
+    for (final item in remote) {
+      final idx = _customLanguages.indexWhere((l) => l.id == item.id);
+      if (idx >= 0) {
+        _customLanguages[idx] = item;
+      } else {
+        _customLanguages.add(item);
+      }
+    }
+    await _persistCustomLanguages();
+  }
+
+  Future<CustomLanguage?> saveCustomLanguage(CustomLanguage lang, {bool publish = false}) async {
+    final token = _token;
+    final toSave = CustomLanguage(
+      id: lang.id.isEmpty ? 'custom_${DateTime.now().millisecondsSinceEpoch}' : lang.id,
+      name: lang.name.trim().isEmpty ? 'Custom language' : lang.name.trim(),
+      ownerEmail: _userEmail ?? lang.ownerEmail,
+      ownerId: _userId ?? lang.ownerId,
+      isPublic: publish,
+      mapping: Map<String, String>.from(lang.mapping),
+    );
+    if (token != null) {
+      final result = await _api.saveCustomLanguage(token, toSave);
+      if (result.isOk && result.value != null) {
+        final saved = result.value!;
+        final idx = _customLanguages.indexWhere((l) => l.id == saved.id);
+        if (idx >= 0) {
+          _customLanguages[idx] = saved;
+        } else {
+          _customLanguages.add(saved);
+        }
+        await _persistCustomLanguages();
+        notifyListeners();
+        return saved;
+      }
+    }
+    final idx = _customLanguages.indexWhere((l) => l.id == toSave.id);
+    if (idx >= 0) {
+      _customLanguages[idx] = toSave;
+    } else {
+      _customLanguages.add(toSave);
+    }
+    await _persistCustomLanguages();
+    notifyListeners();
+    return toSave;
+  }
+
+  Future<void> deleteCustomLanguage(String id) async {
+    final token = _token;
+    if (token != null) {
+      await _api.deleteCustomLanguage(token, id);
+    }
+    _customLanguages.removeWhere((l) => l.id == id);
+    if (_languageCode == id) {
+      _languageCode = 'en';
+      AppLocalizations.configureCustomLanguage();
+      await _tokenStore.write(_languageKey, _languageCode);
+    }
+    await _persistCustomLanguages();
     notifyListeners();
   }
 
@@ -1366,6 +1796,8 @@ class EditorController extends ChangeNotifier {
 
   static const String _splitKey = 'project_split_v2';
   static const String _rightPanelWidthKey = 'right_panel_width';
+  static const String _leftPanelWidthKey = 'left_panel_width';
+  static const String _projectSettingsSectionsKey = 'project_settings_sections_v1';
   static const String _aiChatsKey = 'ai_chats_v1';
   static const String _aiCustomModelsKey = 'ai_custom_models_v1';
   static const String _aiHiddenModelsKey = 'ai_hidden_models_v1';
@@ -1378,6 +1810,337 @@ class EditorController extends ChangeNotifier {
 
   double get rightPanelWidth => _rightPanelWidth;
   double _rightPanelWidth = 320;
+
+  double get leftPanelWidth => _leftPanelWidth;
+  double _leftPanelWidth = 264;
+
+  static const List<String> projectSettingsSectionIds = <String>[
+    'project_tree',
+    'components',
+    'outline',
+    'inspector',
+  ];
+
+  Map<String, Map<String, bool>> _projectSettingsSectionsByProject = <String, Map<String, bool>>{};
+  Map<String, List<String>> _projectSettingsSectionOrderByProject = <String, List<String>>{};
+  Map<String, Map<String, String>> _projectSettingsSectionZoneByProject = <String, Map<String, String>>{};
+  Map<String, bool> _projectSettingsHideWithoutFxmlByProject = <String, bool>{};
+  Map<String, List<SectionHideRule>> _projectSectionHideRulesByProject = <String, List<SectionHideRule>>{};
+  bool _projectSectionsDragMode = false;
+  bool get projectSectionsDragMode => _projectSectionsDragMode;
+  void setProjectSectionsDragMode(bool value) {
+    if (_projectSectionsDragMode == value) return;
+    _projectSectionsDragMode = value;
+    notifyListeners();
+  }
+
+  Map<String, bool> _defaultProjectSections() => <String, bool>{
+        for (final id in projectSettingsSectionIds) id: true,
+      };
+
+  List<String> _defaultProjectSectionOrder() => List<String>.from(projectSettingsSectionIds);
+
+  List<String> _normalizeSectionOrder(List<dynamic>? raw) {
+    final out = <String>[];
+    if (raw != null) {
+      for (final v in raw) {
+        final id = v.toString();
+        if (projectSettingsSectionIds.contains(id) && !out.contains(id)) out.add(id);
+      }
+    }
+    for (final id in projectSettingsSectionIds) {
+      if (!out.contains(id)) out.add(id);
+    }
+    return out;
+  }
+
+  bool isProjectSettingsSectionVisible(String id, {String? projectId}) {
+    final pid = projectId ?? _currentProject?.id;
+    if (pid == null) return true;
+    final map = _projectSettingsSectionsByProject[pid] ?? _projectSettingsSectionsByProject['__global__'];
+    return map?[id] ?? true;
+  }
+
+  Map<String, bool> projectSettingsSectionsFor(String projectId) {
+    final map = _projectSettingsSectionsByProject[projectId] ?? _projectSettingsSectionsByProject['__global__'];
+    return <String, bool>{..._defaultProjectSections(), ...?map};
+  }
+
+  List<String> projectSettingsSectionOrderFor(String projectId) {
+    final order = _projectSettingsSectionOrderByProject[projectId] ?? _projectSettingsSectionOrderByProject['__global__'];
+    return _normalizeSectionOrder(order);
+  }
+
+  static Map<String, String> defaultSectionZones() => <String, String>{
+        'project_tree': 'right',
+        'components': 'left',
+        'outline': 'left',
+        'inspector': 'right',
+      };
+
+  /// Whether the side panels with the FXML tools are hidden while only code is
+  /// open. This used to be hardcoded in the editor; it is now a per-project
+  /// setting whose default keeps the original behaviour.
+  bool projectSettingsHideWithoutFxmlFor(String projectId) {
+    return _projectSettingsHideWithoutFxmlByProject[projectId] ??
+        _projectSettingsHideWithoutFxmlByProject['__global__'] ??
+        true;
+  }
+
+  Future<void> setProjectSettingsHideWithoutFxml(String projectId, bool value) async {
+    if (projectSettingsHideWithoutFxmlFor(projectId) == value) return;
+    _projectSettingsHideWithoutFxmlByProject = <String, bool>{
+      ..._projectSettingsHideWithoutFxmlByProject,
+      projectId: value,
+    };
+    _projectSettingsSectionOrderByProject[projectId] = projectSettingsSectionOrderFor(projectId);
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  /// The automatic hide rules. They replaced the single hardcoded condition
+  /// that used to hide the FXML side panels while only code was open.
+  static const List<String> sectionHideConditions = <String>[
+    'noFxml',
+    'noDocument',
+    'aiFullScreen',
+    'always',
+  ];
+
+  static List<SectionHideRule> defaultSectionHideRules() => const <SectionHideRule>[
+        SectionHideRule(
+          id: 'default-components-no-fxml',
+          section: 'components',
+          when: 'noFxml',
+        ),
+        SectionHideRule(
+          id: 'default-outline-no-fxml',
+          section: 'outline',
+          when: 'noFxml',
+        ),
+      ];
+
+  List<SectionHideRule> _normalizeHideRules(Iterable<SectionHideRule> rules) {
+    final out = <SectionHideRule>[];
+    for (final rule in rules) {
+      if (!projectSettingsSectionIds.contains(rule.section)) continue;
+      if (!sectionHideConditions.contains(rule.when)) continue;
+      out.add(rule);
+    }
+    return out;
+  }
+
+  List<SectionHideRule> projectSectionHideRulesFor(String projectId) {
+    final stored = _projectSectionHideRulesByProject[projectId] ??
+        _projectSectionHideRulesByProject['__global__'];
+    if (stored != null) return List<SectionHideRule>.unmodifiable(stored);
+    // Projects saved before the rule editor only have the single switch.
+    return projectSettingsHideWithoutFxmlFor(projectId)
+        ? defaultSectionHideRules()
+        : const <SectionHideRule>[];
+  }
+
+  Future<void> setProjectSectionHideRules(
+    String projectId,
+    List<SectionHideRule> rules,
+  ) async {
+    _projectSectionHideRulesByProject = <String, List<SectionHideRule>>{
+      ..._projectSectionHideRulesByProject,
+      projectId: _normalizeHideRules(rules),
+    };
+    _projectSettingsSectionOrderByProject[projectId] =
+        projectSettingsSectionOrderFor(projectId);
+    _projectSettingsSectionsByProject[projectId] =
+        projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  /// True when one of the enabled rules for [sectionId] matches the current
+  /// editor state (for example, no FXML is open).
+  bool isProjectSectionHiddenByRules(String projectId, String sectionId) {
+    for (final rule in projectSectionHideRulesFor(projectId)) {
+      if (!rule.enabled || rule.section != sectionId) continue;
+      if (_matchesSectionHideCondition(rule.when)) return true;
+    }
+    return false;
+  }
+
+  bool _matchesSectionHideCondition(String when) {
+    switch (when) {
+      case 'noFxml':
+        return !hasOpenFxml;
+      case 'noDocument':
+        return !hasOpenDocument;
+      case 'aiFullScreen':
+        return _aiChatFullScreen && _aiChatPanelOpen;
+      case 'always':
+        return true;
+      case 'never':
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  Map<String, String> projectSettingsSectionZonesFor(String projectId) {
+    final stored = _projectSettingsSectionZoneByProject[projectId] ??
+        _projectSettingsSectionZoneByProject['__global__'];
+    final zones = <String, String>{...defaultSectionZones()};
+    if (stored != null) {
+      for (final e in stored.entries) {
+        if (projectSettingsSectionIds.contains(e.key) &&
+            (e.value == 'left' || e.value == 'right')) {
+          zones[e.key] = e.value;
+        }
+      }
+    }
+    return zones;
+  }
+
+  Future<void> setProjectSettingsSectionZone(String projectId, String id, String zone) async {
+    if (!projectSettingsSectionIds.contains(id)) return;
+    if (zone != 'left' && zone != 'right') return;
+    final zones = projectSettingsSectionZonesFor(projectId);
+    if (zones[id] == zone) return;
+    zones[id] = zone;
+    _projectSettingsSectionZoneByProject = <String, Map<String, String>>{
+      ..._projectSettingsSectionZoneByProject,
+      projectId: zones,
+    };
+    _projectSettingsSectionOrderByProject[projectId] = projectSettingsSectionOrderFor(projectId);
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  Future<void> _persistProjectSettingsSections() async {
+    final out = <String, dynamic>{};
+    final keys = <String>{
+      ..._projectSettingsSectionsByProject.keys,
+      ..._projectSettingsSectionOrderByProject.keys,
+      ..._projectSettingsSectionZoneByProject.keys,
+      ..._projectSettingsHideWithoutFxmlByProject.keys,
+      ..._projectSectionHideRulesByProject.keys,
+    };
+    for (final pid in keys) {
+      out[pid] = <String, dynamic>{
+        'visible': projectSettingsSectionsFor(pid),
+        'order': projectSettingsSectionOrderFor(pid),
+        'zone': projectSettingsSectionZonesFor(pid),
+        'hideWithoutFxml': projectSettingsHideWithoutFxmlFor(pid),
+        'hideRules': <Map<String, dynamic>>[
+          for (final rule in projectSectionHideRulesFor(pid)) rule.toJson(),
+        ],
+      };
+    }
+    await _tokenStore.write(_projectSettingsSectionsKey, jsonEncode(out));
+  }
+
+  Future<void> setProjectSettingsSectionVisible(String projectId, String id, bool visible) async {
+    if (!projectSettingsSectionIds.contains(id)) return;
+    final current = projectSettingsSectionsFor(projectId);
+    if (current[id] == visible) return;
+    current[id] = visible;
+    _projectSettingsSectionsByProject = <String, Map<String, bool>>{
+      ..._projectSettingsSectionsByProject,
+      projectId: current,
+    };
+    _projectSettingsSectionOrderByProject[projectId] = projectSettingsSectionOrderFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  Future<void> reorderProjectSettingsSections(String projectId, int oldIndex, int newIndex) async {
+    final order = projectSettingsSectionOrderFor(projectId);
+    if (oldIndex < 0 || oldIndex >= order.length) return;
+    if (newIndex < 0 || newIndex > order.length) return;
+    var target = newIndex;
+    if (oldIndex < target) target -= 1;
+    if (oldIndex == target) return;
+    final item = order.removeAt(oldIndex);
+    order.insert(target, item);
+    _projectSettingsSectionOrderByProject = <String, List<String>>{
+      ..._projectSettingsSectionOrderByProject,
+      projectId: order,
+    };
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  Future<void> moveProjectSettingsSection(String projectId, String draggedId, String targetId, {bool before = true}) async {
+    final order = projectSettingsSectionOrderFor(projectId);
+    if (!order.contains(draggedId) || !order.contains(targetId) || draggedId == targetId) return;
+    final oldOrder = List<String>.from(order);
+    order.remove(draggedId);
+    var targetIndex = order.indexOf(targetId);
+    if (!before) targetIndex += 1;
+    final insertAt = targetIndex.clamp(0, order.length);
+    order.insert(insertAt, draggedId);
+    if (_listEqualsString(order, oldOrder)) return;
+    _projectSettingsSectionOrderByProject = <String, List<String>>{
+      ..._projectSettingsSectionOrderByProject,
+      projectId: List<String>.from(order),
+    };
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  bool _listEqualsString(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  Future<void> moveProjectSettingsSectionToEnd(String projectId, String draggedId) async {
+    final order = projectSettingsSectionOrderFor(projectId);
+    if (!order.contains(draggedId)) return;
+    order.remove(draggedId);
+    order.add(draggedId);
+    _projectSettingsSectionOrderByProject = <String, List<String>>{
+      ..._projectSettingsSectionOrderByProject,
+      projectId: order,
+    };
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
+
+  /// Applies a new order for a subset of the sections (e.g. only the ones shown
+  /// in one editor panel) while keeping the rest of the layout untouched.
+  Future<void> applyProjectSettingsSectionOrder(String projectId, List<String> subsetOrder) async {
+    final full = projectSettingsSectionOrderFor(projectId);
+    final wanted = <String>[];
+    for (final id in subsetOrder) {
+      if (projectSettingsSectionIds.contains(id) && full.contains(id) && !wanted.contains(id)) {
+        wanted.add(id);
+      }
+    }
+    if (wanted.isEmpty) return;
+    final subset = wanted.toSet();
+    final reordered = <String>[];
+    var k = 0;
+    for (final id in full) {
+      if (subset.contains(id)) {
+        reordered.add(k < wanted.length ? wanted[k++] : id);
+      } else {
+        reordered.add(id);
+      }
+    }
+    if (_listEqualsString(reordered, full)) return;
+    _projectSettingsSectionOrderByProject = <String, List<String>>{
+      ..._projectSettingsSectionOrderByProject,
+      projectId: reordered,
+    };
+    _projectSettingsSectionsByProject[projectId] = projectSettingsSectionsFor(projectId);
+    await _persistProjectSettingsSections();
+    notifyListeners();
+  }
 
   /// Remembers how the project tree and the canvas properties are split.
   void setTreeFraction(double value) {
@@ -1406,6 +2169,14 @@ class EditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setLeftPanelWidth(double value) {
+    final clamped = value.clamp(180.0, 520.0);
+    if ((clamped - _leftPanelWidth).abs() < 0.5) return;
+    _leftPanelWidth = clamped;
+    _tokenStore.write(_leftPanelWidthKey, clamped.toString());
+    notifyListeners();
+  }
+
   Future<void> _loadSplit() async {
     final stored = await _tokenStore.read(_splitKey);
     final value = double.tryParse(stored ?? '');
@@ -1416,6 +2187,117 @@ class EditorController extends ChangeNotifier {
     final width = double.tryParse(widthStored ?? '');
     if (width != null) {
       _rightPanelWidth = width.clamp(240.0, 720.0);
+    }
+    final leftWidthStored = await _tokenStore.read(_leftPanelWidthKey);
+    final leftWidth = double.tryParse(leftWidthStored ?? '');
+    if (leftWidth != null) {
+      _leftPanelWidth = leftWidth.clamp(180.0, 520.0);
+    }
+    final sectionsStored = await _tokenStore.read(_projectSettingsSectionsKey);
+    if (sectionsStored != null && sectionsStored.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(sectionsStored);
+        if (decoded is Map) {
+          final loadedVisible = <String, Map<String, bool>>{};
+          final loadedOrder = <String, List<String>>{};
+          final loadedZones = <String, Map<String, String>>{};
+          final loadedHide = <String, bool>{};
+          final loadedRules = <String, List<SectionHideRule>>{};
+          Map<String, String> readZones(dynamic raw) {
+            final zones = defaultSectionZones();
+            if (raw is Map) {
+              for (final e in raw.entries) {
+                final sid = e.key.toString();
+                final zone = e.value?.toString();
+                if (projectSettingsSectionIds.contains(sid) &&
+                    (zone == 'left' || zone == 'right')) {
+                  zones[sid] = zone!;
+                }
+              }
+            }
+            return zones;
+          }
+
+          List<SectionHideRule> readHideRules(
+            dynamic raw, {
+            required bool legacyHideWithoutFxml,
+          }) {
+            if (raw is List) {
+              final parsed = <SectionHideRule>[];
+              for (final item in raw) {
+                final rule = SectionHideRule.fromJson(item);
+                if (rule != null) parsed.add(rule);
+              }
+              return _normalizeHideRules(parsed);
+            }
+            return legacyHideWithoutFxml
+                ? defaultSectionHideRules()
+                : const <SectionHideRule>[];
+          }
+
+          final looksLikePerProject = decoded.values.any((v) => v is Map);
+          if (looksLikePerProject) {
+            for (final e in decoded.entries) {
+              final pid = e.key.toString();
+              final v = e.value;
+              if (v is! Map) continue;
+              // New format: {visible:{...}, order:[...], zone:{...}, hideWithoutFxml:bool}
+              if (v.containsKey('visible') ||
+                  v.containsKey('order') ||
+                  v.containsKey('zone') ||
+                  v.containsKey('hideWithoutFxml') ||
+                  v.containsKey('hideRules')) {
+                final visRaw = v['visible'];
+                final map = _defaultProjectSections();
+                if (visRaw is Map) {
+                  for (final se in visRaw.entries) {
+                    final sid = se.key.toString();
+                    if (map.containsKey(sid)) map[sid] = se.value == true;
+                  }
+                }
+                loadedVisible[pid] = map;
+                final ordRaw = v['order'];
+                loadedOrder[pid] = _normalizeSectionOrder(ordRaw is List ? ordRaw : null);
+                loadedZones[pid] = readZones(v['zone']);
+                loadedHide[pid] = v['hideWithoutFxml'] != false;
+                loadedRules[pid] = readHideRules(
+                  v['hideRules'],
+                  legacyHideWithoutFxml: v['hideWithoutFxml'] != false,
+                );
+              } else {
+                // Old per-project visibility format: {sectionId: bool}
+                final map = _defaultProjectSections();
+                for (final se in v.entries) {
+                  final sid = se.key.toString();
+                  if (map.containsKey(sid)) map[sid] = se.value == true;
+                }
+                loadedVisible[pid] = map;
+                loadedOrder[pid] = _defaultProjectSectionOrder();
+                loadedZones[pid] = defaultSectionZones();
+                loadedHide[pid] = true;
+                loadedRules[pid] = defaultSectionHideRules();
+              }
+            }
+          } else {
+            // legacy/global format: {sectionId: bool}
+            final map = _defaultProjectSections();
+            for (final e in decoded.entries) {
+              final sid = e.key.toString();
+              if (map.containsKey(sid)) map[sid] = e.value == true;
+            }
+            loadedVisible['__global__'] = map;
+            loadedOrder['__global__'] = _defaultProjectSectionOrder();
+            loadedZones['__global__'] = defaultSectionZones();
+            loadedHide['__global__'] = true;
+            loadedRules['__global__'] = defaultSectionHideRules();
+          }
+          _projectSettingsSectionsByProject = loadedVisible;
+          _projectSettingsSectionOrderByProject = loadedOrder;
+          _projectSettingsSectionZoneByProject = loadedZones;
+          _projectSettingsHideWithoutFxmlByProject = loadedHide;
+          _projectSectionHideRulesByProject = loadedRules;
+        }
+      } catch (_) {}
     }
   }
 
@@ -1441,6 +2323,91 @@ class EditorController extends ChangeNotifier {
       return;
     }
     await _tokenStore.write(_aiModelKey, model);
+  }
+
+  static const String _aiAccessModeKey = 'ai_access_mode_v1';
+
+  /// Access modes of the AI chat: apply changes only after confirmation, or
+  /// let the assistant edit open documents directly.
+  static const String aiAccessConfirm = 'confirm';
+  static const String aiAccessFull = 'full';
+
+  /// The access mode for the current project (or the account default when no
+  /// project is open). Defaults to confirmation, which is the safe choice.
+  Future<String> readAiAccessMode() async {
+    final p = _currentProject;
+    final stored = p?.aiAccessMode?.trim();
+    if (stored == aiAccessFull || stored == aiAccessConfirm) return stored!;
+    final raw = (await _tokenStore.read(_aiAccessModeKey))?.trim();
+    return raw == aiAccessFull ? aiAccessFull : aiAccessConfirm;
+  }
+
+  Future<void> writeAiAccessMode(String mode) async {
+    final value = mode == aiAccessFull ? aiAccessFull : aiAccessConfirm;
+    final p = _currentProject;
+    if (p != null) {
+      p.aiAccessMode = value;
+      await _saveProjectAiSettings();
+      return;
+    }
+    await _tokenStore.write(_aiAccessModeKey, value);
+  }
+
+  static const String _aiSendKeyKey = 'ai_send_key_v1';
+
+  /// Which key sends a chat message: 'enter' or 'ctrlEnter'.
+  static const String aiSendEnter = 'enter';
+  static const String aiSendCtrlEnter = 'ctrlEnter';
+
+  Future<String> readAiSendKeyMode() async {
+    final raw = (await _tokenStore.read(_aiSendKeyKey))?.trim();
+    return raw == aiSendEnter ? aiSendEnter : aiSendCtrlEnter;
+  }
+
+  Future<void> writeAiSendKeyMode(String mode) async {
+    await _tokenStore.write(
+      _aiSendKeyKey,
+      mode == aiSendEnter ? aiSendEnter : aiSendCtrlEnter,
+    );
+  }
+
+  static const String _aiSystemPromptKey = 'ai_system_prompt_v1';
+
+  static const String defaultAiSystemPrompt =
+      'You are a helpful coding assistant inside a graphical editor. '
+      'Answer clearly. When providing corrected or example code, include it in fenced code blocks.';
+
+  Future<String> readAiSystemPrompt() async {
+    final raw = await _tokenStore.read(_aiSystemPromptKey);
+    final v = (raw ?? '').trim();
+    return v.isEmpty ? defaultAiSystemPrompt : v;
+  }
+
+  Future<void> writeAiSystemPrompt(String prompt) async {
+    final v = prompt.trim();
+    if (v.isEmpty || v == defaultAiSystemPrompt) {
+      await _tokenStore.delete(_aiSystemPromptKey);
+      return;
+    }
+    await _tokenStore.write(_aiSystemPromptKey, v);
+  }
+
+  static const String _aiAutoTranslateKey = 'ai_auto_translate_v1';
+  static const String aiAutoTranslateOff = 'off';
+  static const String aiAutoTranslateRu = 'ru';
+  static const String aiAutoTranslateEn = 'en';
+
+  Future<String> readAiAutoTranslateMode() async {
+    final raw = (await _tokenStore.read(_aiAutoTranslateKey))?.trim() ?? '';
+    if (raw == aiAutoTranslateOff || raw.isEmpty) return aiAutoTranslateOff;
+    return _isSupportedLanguageCode(raw) ? raw : aiAutoTranslateOff;
+  }
+
+  Future<void> writeAiAutoTranslateMode(String mode) async {
+    final v = mode == aiAutoTranslateOff || _isSupportedLanguageCode(mode)
+        ? mode
+        : aiAutoTranslateOff;
+    await _tokenStore.write(_aiAutoTranslateKey, v);
   }
 
   Future<void> _saveProjectAiSettings() async {
@@ -1477,6 +2444,7 @@ class EditorController extends ChangeNotifier {
     for (final item in decoded) {
       String name = '';
       String? baseUrl;
+      String? apiKey;
       if (item is String) {
         name = item.trim();
       } else if (item is Map) {
@@ -1484,11 +2452,13 @@ class EditorController extends ChangeNotifier {
         name = (m['name'] ?? '').toString().trim();
         final b = (m['baseUrl'] ?? m['url'] ?? '').toString().trim();
         if (b.isNotEmpty) baseUrl = b;
+        final k = (m['apiKey'] ?? m['key'] ?? '').toString().trim();
+        if (k.isNotEmpty) apiKey = k;
       }
       if (name.isEmpty) continue;
       final id = aiModelSelectionId(name: name, baseUrl: baseUrl);
       if (!seen.add(id)) continue;
-      out.add(AiModelConfig(name: name, baseUrl: baseUrl));
+      out.add(AiModelConfig(name: name, baseUrl: baseUrl, apiKey: apiKey));
     }
     return out;
   }
@@ -1498,6 +2468,7 @@ class EditorController extends ChangeNotifier {
           <String, dynamic>{
             'name': m.name,
             if ((m.baseUrl ?? '').trim().isNotEmpty) 'baseUrl': m.baseUrl!.trim(),
+            if ((m.apiKey ?? '').trim().isNotEmpty) 'apiKey': m.apiKey!.trim(),
           },
       ];
 
@@ -1527,17 +2498,27 @@ class EditorController extends ChangeNotifier {
     await _tokenStore.write(_aiCustomModelsKey, jsonEncode(_aiCustomModelsToJson(models)));
   }
 
-  Future<void> addCustomAiModel({required String name, String? baseUrl}) async {
+  Future<void> addCustomAiModel({required String name, String? baseUrl, String? apiKey}) async {
     final n = name.trim();
     final b = (baseUrl ?? '').trim();
+    final k = (apiKey ?? '').trim();
     if (n.isEmpty) return;
     final current = await readCustomAiModels();
     final id = aiModelSelectionId(name: n, baseUrl: b.isEmpty ? null : b);
     if (current.any((m) => aiModelSelectionId(name: m.name, baseUrl: m.baseUrl) == id)) {
+      // update existing key if provided
+      final next = <AiModelConfig>[
+        for (final m in current)
+          if (aiModelSelectionId(name: m.name, baseUrl: m.baseUrl) == id)
+            AiModelConfig(name: m.name, baseUrl: m.baseUrl, apiKey: k.isEmpty ? m.apiKey : k)
+          else
+            m,
+      ];
+      await _writeCustomAiModels(next);
       return;
     }
     final next = <AiModelConfig>[
-      AiModelConfig(name: n, baseUrl: b.isEmpty ? null : b),
+      AiModelConfig(name: n, baseUrl: b.isEmpty ? null : b, apiKey: k.isEmpty ? null : k),
       ...current,
     ];
     await _writeCustomAiModels(next);
@@ -1558,10 +2539,12 @@ class EditorController extends ChangeNotifier {
     String? oldBaseUrl,
     required String newName,
     String? newBaseUrl,
+    String? newApiKey,
   }) async {
     final oldId = aiModelSelectionId(name: oldName, baseUrl: oldBaseUrl);
     final nn = newName.trim();
     final nb = (newBaseUrl ?? '').trim();
+    final nk = (newApiKey ?? '').trim();
     if (nn.isEmpty) return;
     final newId = aiModelSelectionId(name: nn, baseUrl: nb.isEmpty ? null : nb);
     final current = await readCustomAiModels();
@@ -1571,12 +2554,12 @@ class EditorController extends ChangeNotifier {
       final id = aiModelSelectionId(name: m.name, baseUrl: m.baseUrl);
       if (id == oldId) {
         if (!replaced) {
-          next.add(AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb));
+          next.add(AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb, apiKey: nk.isEmpty ? null : nk));
           replaced = true;
         }
       } else if (id == newId) {
         if (!next.any((x) => aiModelSelectionId(name: x.name, baseUrl: x.baseUrl) == newId)) {
-          next.add(AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb));
+          next.add(AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb, apiKey: nk.isEmpty ? null : nk));
         }
         replaced = true;
       } else {
@@ -1584,7 +2567,7 @@ class EditorController extends ChangeNotifier {
       }
     }
     if (!replaced) {
-      next.insert(0, AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb));
+      next.insert(0, AiModelConfig(name: nn, baseUrl: nb.isEmpty ? null : nb, apiKey: nk.isEmpty ? null : nk));
     }
     final deduped = <AiModelConfig>[];
     final seen = <String>{};
@@ -2582,6 +3565,7 @@ class EditorController extends ChangeNotifier {
       notifyListeners();
       _startCollaboration(project);
       _startPresence(project);
+      ensureAiProjectIndexFresh();
       return;
     }
     final scene = project.mainScene;
@@ -2597,6 +3581,7 @@ class EditorController extends ChangeNotifier {
     // other participants.
     _startCollaboration(project);
     _startPresence(project);
+    ensureAiProjectIndexFresh();
   }
 
   void openScene(SceneFile scene) {
@@ -2754,6 +3739,33 @@ class EditorController extends ChangeNotifier {
       if ((server.icon == null || server.icon!.trim().isEmpty) &&
           (local.icon != null && local.icon!.trim().isNotEmpty)) {
         server.icon = local.icon;
+      }
+      if ((server.appIconBase64 == null || server.appIconBase64!.trim().isEmpty) &&
+          (local.appIconBase64 != null && local.appIconBase64!.trim().isNotEmpty)) {
+        server.appIconBase64 = local.appIconBase64;
+      }
+      if ((server.emptyStateIcon == null || server.emptyStateIcon!.trim().isEmpty) &&
+          (local.emptyStateIcon != null && local.emptyStateIcon!.trim().isNotEmpty)) {
+        server.emptyStateIcon = local.emptyStateIcon;
+      }
+      if ((server.emptyStateTitle == null || server.emptyStateTitle!.trim().isEmpty) &&
+          (local.emptyStateTitle != null && local.emptyStateTitle!.trim().isNotEmpty)) {
+        server.emptyStateTitle = local.emptyStateTitle;
+      }
+      if ((server.emptyStateBackground == null || server.emptyStateBackground!.trim().isEmpty) &&
+          (local.emptyStateBackground != null && local.emptyStateBackground!.trim().isNotEmpty)) {
+        server.emptyStateBackground = local.emptyStateBackground;
+      }
+      if ((server.emptyStateForeground == null || server.emptyStateForeground!.trim().isEmpty) &&
+          (local.emptyStateForeground != null && local.emptyStateForeground!.trim().isNotEmpty)) {
+        server.emptyStateForeground = local.emptyStateForeground;
+      }
+      if (server.emptyStateCustomIcons.isEmpty &&
+          local.emptyStateCustomIcons.isNotEmpty) {
+        server.emptyStateCustomIcons.addAll(local.emptyStateCustomIcons);
+      }
+      if (!server.emptyStateAiChatOpen && local.emptyStateAiChatOpen) {
+        server.emptyStateAiChatOpen = true;
       }
     }
 
@@ -2926,7 +3938,16 @@ class EditorController extends ChangeNotifier {
       ..shared = remote.shared
       ..buildTool = remote.buildTool
       ..icon = remote.icon
+      ..appIconBase64 = remote.appIconBase64
       ..aiModel = remote.aiModel
+      ..aiAccessMode = remote.aiAccessMode
+      ..aiProjectIndex = remote.aiProjectIndex
+      ..aiProjectIndexAt = remote.aiProjectIndexAt
+      ..emptyStateIcon = remote.emptyStateIcon
+      ..emptyStateTitle = remote.emptyStateTitle
+      ..emptyStateBackground = remote.emptyStateBackground
+      ..emptyStateForeground = remote.emptyStateForeground
+      ..emptyStateAiChatOpen = remote.emptyStateAiChatOpen
       ..aiHiddenDefaultsSeeded = remote.aiHiddenDefaultsSeeded
       ..updatedAt = remote.updatedAt;
     project.aiCustomModels
@@ -2935,6 +3956,9 @@ class EditorController extends ChangeNotifier {
     project.aiHiddenModels
       ..clear()
       ..addAll(remote.aiHiddenModels);
+    project.emptyStateCustomIcons
+      ..clear()
+      ..addAll(remote.emptyStateCustomIcons);
     project.replaceMembers(remote.members);
     project.scenes
       ..clear()
@@ -3465,7 +4489,7 @@ class EditorController extends ChangeNotifier {
   /// in the generated README.
   void setProjectDescription(Project project, String description) {
     project.description = description.trim();
-    _persist();
+    _persist(explicit: true);
     notifyListeners();
   }
 
@@ -3477,9 +4501,153 @@ class EditorController extends ChangeNotifier {
       if (p.id == project.id) p.icon = normalized;
     }
     project.icon = normalized;
-    _persist();
+    _persist(explicit: true);
     notifyListeners();
     unawaited(_pushWorkingCopyIfSignedIn());
+    _saveSharedProjectSilently(project);
+    unawaited(_recordProjectMetaHistory(project, normalized == null ? 'Removed project icon' : 'Updated project icon'));
+  }
+
+  /// Sets the application icon (data URL PNG) used for exported/built app.
+  void setProjectAppIcon(Project project, String? iconDataUrl) {
+    final value = iconDataUrl?.trim() ?? '';
+    final normalized = value.isEmpty ? null : value;
+    for (final p in <Project>[..._projects, ..._sharedProjects]) {
+      if (p.id == project.id) p.appIconBase64 = normalized;
+    }
+    project.appIconBase64 = normalized;
+    _persist(explicit: true);
+    notifyListeners();
+    unawaited(_pushWorkingCopyIfSignedIn());
+    _saveSharedProjectSilently(project);
+    unawaited(_recordProjectMetaHistory(project, normalized == null ? 'Removed app icon' : 'Updated app icon'));
+  }
+
+  static String? _normalizeEmptyStateColor(String? value) {
+    final raw = value?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    var hex = raw.startsWith('#') ? raw.substring(1) : raw;
+    if (hex.length == 3) {
+      hex = hex.split('').map((c) => '$c$c').join();
+    }
+    if (hex.length == 6 && int.tryParse(hex, radix: 16) != null) {
+      return '#${hex.toUpperCase()}';
+    }
+    return null;
+  }
+
+  List<String> _normalizeEmptyStateCustomIcons(List<String>? values) {
+    final out = <String>[];
+    for (final raw in values ?? const <String>[]) {
+      final value = raw.trim();
+      if (value.isNotEmpty && !out.contains(value)) out.add(value);
+    }
+    return out;
+  }
+
+  /// Updates how the "no file selected" editor area looks for [project]:
+  /// a custom icon, hint text and background/foreground colors. Passing null
+  /// (or an empty string) for a value restores its default.
+  void setProjectEmptyStateAppearance(
+    Project project, {
+    String? icon,
+    String? title,
+    String? background,
+    String? foreground,
+    List<String>? customIcons,
+    bool? aiChatOpen,
+  }) {
+    final normalizedIcon = (icon?.trim() ?? '').isEmpty ? null : icon!.trim();
+    final normalizedTitle = (title?.trim() ?? '').isEmpty ? null : title!.trim();
+    final normalizedBackground = _normalizeEmptyStateColor(background);
+    final normalizedForeground = _normalizeEmptyStateColor(foreground);
+    final normalizedCustomIcons = customIcons == null
+        ? null
+        : _normalizeEmptyStateCustomIcons(customIcons);
+    for (final p in <Project>[..._projects, ..._sharedProjects]) {
+      if (p.id != project.id) continue;
+      p.emptyStateIcon = normalizedIcon;
+      p.emptyStateTitle = normalizedTitle;
+      p.emptyStateBackground = normalizedBackground;
+      p.emptyStateForeground = normalizedForeground;
+      if (aiChatOpen != null) p.emptyStateAiChatOpen = aiChatOpen;
+      if (normalizedCustomIcons != null) {
+        p.emptyStateCustomIcons
+          ..clear()
+          ..addAll(normalizedCustomIcons);
+      }
+    }
+    project
+      ..emptyStateIcon = normalizedIcon
+      ..emptyStateTitle = normalizedTitle
+      ..emptyStateBackground = normalizedBackground
+      ..emptyStateForeground = normalizedForeground;
+    if (aiChatOpen != null) project.emptyStateAiChatOpen = aiChatOpen;
+    if (normalizedCustomIcons != null) {
+      project.emptyStateCustomIcons
+        ..clear()
+        ..addAll(normalizedCustomIcons);
+    }
+    _persist(explicit: true);
+    notifyListeners();
+    unawaited(_pushWorkingCopyIfSignedIn());
+    _saveSharedProjectSilently(project);
+  }
+
+  /// Saves an icon drawn in the icon studio into the project's list of custom
+  /// icons so it stays available even when another icon is selected.
+  void addProjectEmptyStateCustomIcon(Project project, String iconDataUrl) {
+    final normalized = iconDataUrl.trim();
+    if (normalized.isEmpty) return;
+    for (final p in <Project>[..._projects, ..._sharedProjects]) {
+      if (p.id != project.id) continue;
+      if (!p.emptyStateCustomIcons.contains(normalized)) {
+        p.emptyStateCustomIcons.add(normalized);
+      }
+    }
+    if (!project.emptyStateCustomIcons.contains(normalized)) {
+      project.emptyStateCustomIcons.add(normalized);
+    }
+    _persist(explicit: true);
+    notifyListeners();
+    unawaited(_pushWorkingCopyIfSignedIn());
+    _saveSharedProjectSilently(project);
+  }
+
+  void _saveSharedProjectSilently(Project project) {
+    final token = _token;
+    if (token == null || !project.shared) return;
+    unawaited(() async {
+      try {
+        final result = await _api.saveSharedProject(token, project);
+        if (result.isOk && result.value != null) {
+          project
+            ..revision = result.value!.revision
+            ..shared = true;
+          project.replaceMembers(result.value!.members);
+        }
+      } catch (_) {}
+    }());
+  }
+
+  Future<void> _recordProjectMetaHistory(Project project, String summary) async {
+    final token = _token;
+    if (token == null || project.id.isEmpty) return;
+    try {
+      final result = await _api.createProjectVersion(
+        token,
+        project.id,
+        summary,
+        project.revision,
+        scenesCount: project.scenes.length,
+        filesCount: project.scenes.length + project.sourceOverrides.length,
+        sceneNames: project.scenes.map((scene) => scene.name).toList(),
+      );
+      if (result.isOk && result.value != null && history.projectId == project.id) {
+        history = result.value!;
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   /// Changes the Java package used for the generated sources.
@@ -3790,7 +4958,16 @@ class EditorController extends ChangeNotifier {
       ..shared = source.shared
       ..buildTool = source.buildTool
       ..icon = source.icon
+      ..appIconBase64 = source.appIconBase64
       ..aiModel = source.aiModel
+      ..aiAccessMode = source.aiAccessMode
+      ..aiProjectIndex = source.aiProjectIndex
+      ..aiProjectIndexAt = source.aiProjectIndexAt
+      ..emptyStateIcon = source.emptyStateIcon
+      ..emptyStateTitle = source.emptyStateTitle
+      ..emptyStateBackground = source.emptyStateBackground
+      ..emptyStateForeground = source.emptyStateForeground
+      ..emptyStateAiChatOpen = source.emptyStateAiChatOpen
       ..aiHiddenDefaultsSeeded = source.aiHiddenDefaultsSeeded
       ..updatedAt = source.updatedAt;
     target.aiCustomModels
@@ -3799,6 +4976,9 @@ class EditorController extends ChangeNotifier {
     target.aiHiddenModels
       ..clear()
       ..addAll(source.aiHiddenModels);
+    target.emptyStateCustomIcons
+      ..clear()
+      ..addAll(source.emptyStateCustomIcons);
     target.replaceMembers(source.members);
     target.scenes
       ..clear()
@@ -4581,10 +5761,61 @@ const String _emptySceneFxml = '''<?xml version="1.0" encoding="UTF-8"?>
 enum AiChatRole { user, assistant }
 
 class AiChatMessage {
-  AiChatMessage({required this.role, required this.content, required this.timestamp});
+  AiChatMessage({
+    required this.role,
+    required String content,
+    required this.timestamp,
+    this.images = const <String>[],
+    List<String>? versions,
+    this.activeVersion = 0,
+  }) : versions = List<String>.from(versions ?? <String>[content]) {
+    if (this.versions.isEmpty) {
+      this.versions = <String>[content];
+    }
+    if (this.activeVersion < 0 || this.activeVersion >= this.versions.length) {
+      this.activeVersion = this.versions.length - 1;
+    }
+    _content = this.versions[this.activeVersion];
+  }
+
   final AiChatRole role;
-  String content;
+  String _content = '';
+  String get content => _content;
+  set content(String value) {
+    _content = value;
+    if (versions.isEmpty) {
+      versions = <String>[value];
+      activeVersion = 0;
+      return;
+    }
+    if (activeVersion < 0 || activeVersion >= versions.length) {
+      activeVersion = versions.length - 1;
+    }
+    versions[activeVersion] = value;
+  }
+
   final DateTime timestamp;
+  final List<String> images; // base64-encoded image payloads (no data: prefix)
+
+  /// Alternative versions of this message (edited prompts / regenerated answers).
+  List<String> versions;
+  int activeVersion;
+
+  bool get hasVersions => versions.length > 1;
+
+  void selectVersion(int index) {
+    if (index < 0 || index >= versions.length) return;
+    activeVersion = index;
+    _content = versions[index];
+  }
+
+  void addVersion(String value, {bool select = true}) {
+    versions.add(value);
+    if (select) {
+      activeVersion = versions.length - 1;
+      _content = value;
+    }
+  }
 }
 
 class AiChatSession {
@@ -4596,7 +5827,59 @@ class AiChatSession {
 
 
 class AiModelConfig {
-  const AiModelConfig({required this.name, this.baseUrl});
+  const AiModelConfig({required this.name, this.baseUrl, this.apiKey});
   final String name;
   final String? baseUrl;
+  final String? apiKey;
+}
+
+
+/// One rule that hides an editor section automatically.
+///
+/// [section] is one of [EditorController.projectSettingsSectionIds] and [when]
+/// is one of [EditorController.sectionHideConditions].
+class SectionHideRule {
+  const SectionHideRule({
+    required this.id,
+    required this.section,
+    required this.when,
+    this.enabled = true,
+  });
+
+  final String id;
+  final String section;
+  final String when;
+  final bool enabled;
+
+  SectionHideRule copyWith({String? section, String? when, bool? enabled}) {
+    return SectionHideRule(
+      id: id,
+      section: section ?? this.section,
+      when: when ?? this.when,
+      enabled: enabled ?? this.enabled,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'section': section,
+        'when': when,
+        'enabled': enabled,
+      };
+
+  static SectionHideRule? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id']?.toString();
+    final section = raw['section']?.toString();
+    final when = raw['when']?.toString();
+    if (id == null || id.isEmpty || section == null || when == null) {
+      return null;
+    }
+    return SectionHideRule(
+      id: id,
+      section: section,
+      when: when,
+      enabled: raw['enabled'] != false,
+    );
+  }
 }

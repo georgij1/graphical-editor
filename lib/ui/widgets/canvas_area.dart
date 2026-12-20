@@ -10,6 +10,7 @@ import 'gitignore_editor.dart';
 import 'pom_editor.dart';
 import 'gradle_editor.dart';
 import 'settings_gradle_editor.dart';
+import 'empty_state_view.dart';
 
 /// The central editing surface. "Code" shows an editable text editor for the
 /// selected file (scene FXML or a generated Java source); "Canvas" shows the
@@ -35,20 +36,11 @@ class CanvasArea extends StatelessWidget {
     // A collaborative project opens without auto-loading a scene: prompt the
     // user to pick a file from the tree instead of showing an empty canvas.
     if (controller.activeScene == null && !controller.codeMode) {
-      final theme = Theme.of(context);
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.folder_open_outlined,
-                size: 48, color: theme.colorScheme.onSurfaceVariant),
-            const SizedBox(height: 12),
-            Text(
-              context.tr('Select a file in the project tree to start editing.'),
-              style: theme.textTheme.titleMedium,
-              textAlign: TextAlign.center,
-            ),
-          ],
+      return ProjectEmptyState(
+        controller: controller,
+        defaultIcon: Icons.folder_open_outlined,
+        defaultTitle: context.tr(
+          'Select a file in the project tree to start editing.',
         ),
       );
     }
@@ -56,20 +48,11 @@ class CanvasArea extends StatelessWidget {
     // All tabs closed: invite the user to open a file instead of an empty
     // canvas.
     if (controller.openTabs.isEmpty && !controller.codeMode) {
-      final theme = Theme.of(context);
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(Icons.tab_outlined,
-                size: 48, color: theme.colorScheme.onSurfaceVariant),
-            const SizedBox(height: 12),
-            Text(
-              context.tr('No open files. Select a file in the project tree.'),
-              style: theme.textTheme.titleMedium,
-              textAlign: TextAlign.center,
-            ),
-          ],
+      return ProjectEmptyState(
+        controller: controller,
+        defaultIcon: Icons.tab_outlined,
+        defaultTitle: context.tr(
+          'No open files. Select a file in the project tree.',
         ),
       );
     }

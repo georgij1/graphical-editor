@@ -6,9 +6,10 @@ import 'package:flutter/material.dart';
 /// that is not (yet) translated simply falls back to English. Only the Russian
 /// dictionary below needs to be maintained.
 class AppLocalizations {
-  const AppLocalizations(this.locale);
+  const AppLocalizations(this.locale, {this.customMapping = const <String, String>{}});
 
   final Locale locale;
+  final Map<String, String> customMapping;
 
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
@@ -20,6 +21,14 @@ class AppLocalizations {
   static const LocalizationsDelegate<AppLocalizations> delegate =
       _AppLocalizationsDelegate();
 
+  static Map<String, String> _customMapping = const <String, String>{};
+  static String _customLanguageCode = '';
+
+  static void configureCustomLanguage({String code = '', Map<String, String> mapping = const <String, String>{}}) {
+    _customLanguageCode = code;
+    _customMapping = mapping;
+  }
+
   static AppLocalizations of(BuildContext context) =>
       Localizations.of<AppLocalizations>(context, AppLocalizations) ??
       _fallback;
@@ -27,7 +36,37 @@ class AppLocalizations {
   bool get isRussian => locale.languageCode == 'ru';
 
   /// Translates [key] (an English phrase) to the active language.
-  String tr(String key) => isRussian ? (_ru[key] ?? key) : key;
+  String tr(String key) {
+    if (isRussian) return _ru[key] ?? key;
+    final hasCustom = _customLanguageCode.isNotEmpty;
+    if (hasCustom || locale.languageCode.startsWith('custom_')) {
+      final mapped = customMapping[key] ?? _customMapping[key];
+      if (mapped != null && mapped.isNotEmpty) return mapped;
+      return _applyAlphabet(key);
+    }
+    return key;
+  }
+
+  String _applyAlphabet(String input) {
+    final alphabet = customMapping['__alphabet__'] ?? _customMapping['__alphabet__'] ?? '';
+    final sourceAlphabet = customMapping['__source_alphabet__'] ?? _customMapping['__source_alphabet__'] ?? '';
+    if (alphabet.isEmpty || sourceAlphabet.isEmpty) return input;
+    final src = sourceAlphabet.split(',');
+    final dst = alphabet.split(',');
+    if (src.isEmpty || src.length != dst.length) return input;
+    final map = <String, String>{};
+    for (var i = 0; i < src.length; i++) {
+      map[src[i]] = dst[i];
+      final up = src[i].toUpperCase();
+      final dup = dst[i].toUpperCase();
+      if (up != src[i] || dup != dst[i]) map[up] = dup;
+    }
+    final buf = StringBuffer();
+    for (final ch in input.split('')) {
+      buf.write(map[ch] ?? ch);
+    }
+    return buf.toString();
+  }
 
   String _plural(
     int n, {
@@ -529,6 +568,10 @@ class AppLocalizations {
     'Not published': 'Не опубликован',
     'Publish again': 'Опубликовать снова',
     'Change icon': 'Изменить иконку',
+    'Application icon': 'Иконка приложения',
+    'Used for the exported/built app (window and exe icon).': 'Используется для экспортируемого/собранного приложения (иконка окна и exe).',
+    'No custom icon selected. The default OS icon will be used.': 'Своя иконка не выбрана. Будет использоваться стандартная иконка ОС.',
+    'Default icon': 'Иконка по умолчанию',
     'Choose icon': 'Выберите иконку',
     'Upload icon': 'Загрузить иконку',
     'Custom icon': 'Своя иконка',
@@ -577,6 +620,7 @@ class AppLocalizations {
     'Rename scene': 'Переименовать сцену',
     'Delete scene': 'Удалить сцену',
     'Close': 'Закрыть',
+    'Expand': 'Развернуть',
     'OK': 'ОК',
 
     // ------------------------------------------------------------ code editor
@@ -600,6 +644,51 @@ class AppLocalizations {
     'Restore': '\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c',
     'Add': 'Добавить',
     'AI chat': 'AI чат',
+    'Project suggestions': 'Подсказки по проекту',
+    'Refresh suggestions': 'Обновить подсказки',
+    'Analyzing the project...': 'Анализирую проект...',
+    'No suggestions yet.': 'Пока нет подсказок.',
+    'Tap a suggestion to insert it into the input.':
+        'Нажмите на подсказку, чтобы вставить её в поле ввода.',
+    'Show AI chat right away': 'Показывать чат ИИ сразу',
+    'Show the chat window instead of the button in the empty editor area.':
+        'Показывать окно чата вместо кнопки в пустой области редактора.',
+    'AI access settings': 'Доступ ИИ',
+    'AI chat settings': 'Настройки чата ИИ',
+    'Full project access': 'Полный доступ к проекту',
+    'Full access': 'Полный доступ',
+    'With confirmation': 'С подтверждением',
+    'Edits with confirmation': 'Редактирование с подтверждением',
+    'Choose how the assistant may change project documents.': 'Выберите, как ИИ может изменять документы проекта.',
+    'Every change is applied only after you confirm it. Safer default.': 'Каждое изменение применяется только после подтверждения. Безопасный вариант по умолчанию.',
+    'The assistant sees the project structure and applies changes without asking.': 'ИИ видит структуру проекта и применяет изменения без подтверждения.',
+    'Apply changes?': 'Применить изменения?',
+    'The assistant code will replace the content of the current document. Continue?': 'Код от ИИ заменит содержимое текущего документа. Продолжить?',
+    'Send message with': 'Отправка сообщения',
+    'Ctrl+Enter': 'Ctrl+Enter',
+    'Enter inserts a new line. Ctrl+Enter sends the message.': 'Enter — новая строка. Ctrl+Enter — отправить сообщение.',
+    'Enter': 'Enter',
+    'Enter sends the message. Shift+Enter inserts a new line.': 'Enter — отправить сообщение. Shift+Enter — новая строка.',
+    'Auto-translate replies': 'Автоперевод ответов',
+    'Off': 'Выкл.',
+    'To Russian': 'На русский',
+    'To English': 'На английский',
+    'Message AI... (Enter to send)': 'Сообщение ИИ... (Enter — отправить)',
+    'Message AI... (Ctrl+Enter to send)': 'Сообщение ИИ... (Ctrl+Enter — отправить)',
+    'Index project': 'Индексировать проект',
+    'Indexing...': 'Индексация...',
+    'Indexed': 'Проиндексирован',
+    'Index project files for AI': 'Проиндексировать файлы проекта для ИИ',
+    'Project is indexed. Click to re-index.': 'Проект проиндексирован. Нажмите для переиндексации.',
+    'Project indexed for AI chat.': 'Проект проиндексирован для чата ИИ.',
+    'System prompt': 'Системный промпт',
+    'Reset to default': 'Сбросить по умолчанию',
+    'System prompt for the assistant...': 'Системный промпт для ассистента...',
+    'Edit message': 'Редактировать сообщение',
+    'Message...': 'Сообщение...',
+    'Reuse': 'Повторить',
+    'Previous version': 'Предыдущая версия',
+    'Next version': 'Следующая версия',
     'AI chats': 'AI чаты',
     'Generate test': 'Сгенерировать тест',
     'Run test': 'Запустить тест',
@@ -612,6 +701,24 @@ class AppLocalizations {
     'Translate to English': 'Перевести на английский',
     'Show original': 'Показать оригинал',
     'Translating...': 'Перевод...',
+    'Translating to': 'Перевод на',
+    'sec': 'с',
+    'Translate': 'Перевести',
+    'Russian': 'Русский',
+    'English': 'Английский',
+    'German': 'Немецкий',
+    'French': 'Французский',
+    'Spanish': 'Испанский',
+    'Italian': 'Итальянский',
+    'Portuguese': 'Португальский',
+    'Polish': 'Польский',
+    'Ukrainian': 'Украинский',
+    'Turkish': 'Турецкий',
+    'Chinese': 'Китайский',
+    'Japanese': 'Японский',
+    'Korean': 'Корейский',
+    'Arabic': 'Арабский',
+    'Hindi': 'Хинди',
     'Copied to clipboard.': 'Скопировано в буфер обмена.',
     'Restore original script': 'Восстановить оригинальный скрипт',
     'Switch to Gradle': 'Перейти на Gradle',
@@ -647,6 +754,12 @@ class AppLocalizations {
     'No chat selected': 'Чат не выбран',
     'Thinking...': 'Думаю...',
     'Message AI...': 'Сообщение ИИ...',
+    'Attach image': 'Прикрепить изображение',
+    'Attachments: images (PNG, JPG, WEBP, GIF)': 'Вложения: изображения (PNG, JPG, WEBP, GIF)',
+    'Attachments: images not supported by this model': 'Вложения: изображения не поддерживаются этой моделью',
+    'API key (optional)': 'Ключ API (необязательно)',
+    'Leave empty if not required': 'Оставьте пустым, если не требуется',
+    'Image is too large (max 6 MB).': 'Изображение слишком большое (макс. 6 МБ).',
     'Send': 'Отправить',
     'Tip: you can apply code blocks from replies to the editor.': 'Подсказка: блоки кода из ответов можно применить в редакторе.',
     'Apply': 'Применить',
@@ -782,6 +895,76 @@ class AppLocalizations {
     'Constraints': 'Ограничения',
     'Grid': 'Сетка',
     'Properties': 'Свойства',
+    'Add custom language': 'Добавить свой язык',
+    'Edit custom language': 'Редактировать язык',
+    'Language name': 'Название языка',
+    'Custom alphabet (optional). Use comma-separated source and target letters to transliterate UI text.': 'Свой алфавит (необязательно). Укажите исходные и целевые буквы через запятую для транслитерации интерфейса.',
+    'Source alphabet (comma-separated)': 'Исходный алфавит (через запятую)',
+    'Your alphabet (comma-separated)': 'Ваш алфавит (через запятую)',
+    'Phrase translations (optional)': 'Переводы фраз (необязательно)',
+    'Publish for other users': 'Опубликовать для других пользователей',
+    'Public languages are visible to other users. Private languages are only for you.': 'Публичные языки видны другим пользователям. Приватные — только вам.',
+    'Public language': 'Публичный язык',
+    'Private language': 'Личный язык',
+    'Custom language': 'Свой язык',
+    'Build info': 'Сборка',
+    'App development history': 'История развития приложения',
+    'No build history available.': 'История развития недоступна.',
+    'Current': 'Текущая',
+    'What changed in this version': 'Что изменилось в этой версии',
+    'changes': 'изменений',
+    'Build and export': 'Сборка и экспорт',
+    'UI improvements': 'Улучшения интерфейса',
+    'AI features': 'ИИ-функции',
+    'New features': 'Новые возможности',
+    'Stability fixes': 'Исправления и стабильность',
+    'Project updates': 'Обновления проекта',
+    'Account, avatar and password.': 'Аккаунт, аватар и пароль.',
+    'Open AI chat': 'Открыть чат с ИИ',
+    'Change screen view': 'Изменить вид экрана',
+    'Customize the icon, hint text and colors shown in the empty editor area.': 'Настройте иконку, текст подсказки и цвета, которые показываются в пустой области редактора.',
+    'Default': 'По умолчанию',
+    'Tab': 'Вкладка',
+    'Document': 'Документ',
+    'Design': 'Дизайн',
+    'Idea': 'Идея',
+    'Rocket': 'Ракета',
+    'Star': 'Звезда',
+    'Layers': 'Слои',
+    'AI': 'ИИ',
+    'Icon': 'Иконка',
+    'Hint text': 'Текст подсказки',
+    'Text and icon color': 'Цвет текста и иконки',
+    'Background color': 'Цвет фона',
+    'Reset appearance': 'Сбросить оформление',
+    'Use default': 'По умолчанию',
+    'Saved icons': 'Сохранённые иконки',
+    'Manage sections': 'Управление секциями',
+    'Hide conditions': 'Условия скрытия',
+    'Rules that hide sections automatically.': 'Правила автоматического скрытия секций.',
+    'A section is hidden when any of its enabled conditions matches.': 'Секция скрывается, если срабатывает любое из включённых для неё условий.',
+    'No hide conditions. Sections stay visible.': 'Условий скрытия нет. Секции остаются видимыми.',
+    'Add condition': 'Добавить условие',
+    'Hide if': 'Скрывать, если',
+    'No FXML is open': 'Не открыт FXML',
+    'No document is open': 'Не открыт ни один документ',
+    'AI chat is full screen': 'Чат ИИ открыт на весь экран',
+    'Always': 'Всегда',
+    'Never': 'Никогда',
+    'Enable condition': 'Включить условие',
+    'Remove condition': 'Удалить условие',
+    'Hide side sections when no FXML is open': 'Скрывать боковые секции, когда не открыт FXML',
+    'Components and Outline are hidden on wide screens while only code is open. On by default.': 'Компоненты и Outline скрываются на широких экранах, пока открыт только код. По умолчанию включено.',
+    'Choose which sections are visible for this project. Drag to reorder.': 'Выберите, какие разделы показывать для этого проекта. Перетаскивайте для изменения порядка.',
+    'Drag sections on screen': 'Перетаскивать секции на экране',
+    'Enable to drag and reorder sections directly in the editor.': 'Включите, чтобы перетаскивать и менять порядок секций прямо в редакторе.',
+    'Drag section': 'Перетащите секцию',
+    'Move to the other panel': 'Переместить на другую панель',
+    'Left panel': 'Левая панель',
+    'Right panel': 'Правая панель',
+    'Drop a section here': 'Перетащите секцию сюда',
+    'Drag to reorder, drag a title or ⇆ onto the other panel.': 'Перетаскивайте за ручку для порядка, за заголовок или ⇆ — на другую панель.',
+    'No sections selected.': 'Разделы не выбраны.',
   };
 }
 
@@ -791,14 +974,14 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      locale.languageCode == 'en' || locale.languageCode == 'ru';
+      locale.languageCode == 'en' || locale.languageCode == 'ru' || locale.languageCode.startsWith('custom_');
 
   @override
   Future<AppLocalizations> load(Locale locale) async =>
-      AppLocalizations(locale);
+      AppLocalizations(locale, customMapping: AppLocalizations._customMapping);
 
   @override
-  bool shouldReload(_AppLocalizationsDelegate old) => false;
+  bool shouldReload(_AppLocalizationsDelegate old) => true;
 }
 
 /// Convenient access from any widget: `context.tr('Sign in')`.

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -6,6 +7,7 @@ import 'package:archive/archive.dart';
 import 'build_files.dart';
 import 'java_generator.dart';
 import 'project.dart';
+import 'default_app_icon.dart';
 
 /// Container format used when a project is exported.
 enum ExportArchiveFormat {
@@ -81,6 +83,12 @@ class ProjectExporter {
       archive.addFile(ArchiveFile(path, bytes.length, bytes));
     }
 
+    void addBytes(String relPath, List<int> bytes) {
+      final path = '$root/$relPath';
+      if (!added.add(path)) return;
+      archive.addFile(ArchiveFile(path, bytes.length, bytes));
+    }
+
     void addOverrideable(String relPath, String content) {
       add(relPath, project.sourceOverrides[relPath] ?? content);
     }
@@ -105,6 +113,15 @@ class ProjectExporter {
           'src/main/resources/$packageDir/${scene.name}.fxml', scene.fxml);
     }
 
+    final appIconBytes = _decodeDataUrlBytes(project.appIconBase64) ?? _decodeDataUrlBytes(kDefaultAppIconDataUrl);
+    if (appIconBytes != null) {
+      addBytes('src/main/resources/app-icon.png', appIconBytes);
+      final ico = _pngToIco(appIconBytes);
+      if (ico != null) {
+        addBytes('src/main/resources/app-icon.ico', ico);
+      }
+    }
+
     // Extra files stored in sourceOverrides (e.g. CSS, custom files) and any
     // overrides that were not emitted by the generators above.
     for (final entry in project.sourceOverrides.entries) {
@@ -121,5 +138,59 @@ class ProjectExporter {
       throw StateError('Failed to encode ${options.format.extension} archive');
     }
     return Uint8List.fromList(encoded);
+  }
+
+  static Uint8List? _decodeDataUrlBytes(String? dataUrl) {
+    if (dataUrl == null) return null;
+    final raw = dataUrl.trim();
+    if (raw.isEmpty) return null;
+    if (!raw.startsWith('data:image')) return null;
+    final comma = raw.indexOf(',');
+    if (comma < 0 || comma == raw.length - 1) return null;
+    final payload = raw.substring(comma + 1);
+    try {
+      final bytes = base64Decode(payload);
+      if (bytes.isEmpty) return null;
+      // basic PNG signature check
+      final isPng = bytes.length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+      return isPng ? Uint8List.fromList(bytes) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Wraps PNG bytes into a minimal ICO container (PNG-compressed icon entry).
+  /// Many Windows tools accept PNG-encoded ICO entries.
+  static Uint8List? _pngToIco(Uint8List pngBytes) {
+    // Validate PNG signature.
+    if (pngBytes.length < 24 ||
+        pngBytes[0] != 0x89 ||
+        pngBytes[1] != 0x50 ||
+        pngBytes[2] != 0x4E ||
+        pngBytes[3] != 0x47) {
+      return null;
+    }
+    int width = 0;
+    int height = 0;
+    try {
+      // PNG IHDR: width/height at bytes 16..23 big-endian.
+      width = (pngBytes[16] << 24) | (pngBytes[17] << 16) | (pngBytes[18] << 8) | pngBytes[19];
+      height = (pngBytes[20] << 24) | (pngBytes[21] << 16) | (pngBytes[22] << 8) | pngBytes[23];
+    } catch (_) {
+      return null;
+    }
+    final w = width >= 256 ? 0 : width;
+    final h = height >= 256 ? 0 : height;
+    final header = BytesBuilder();
+    // ICONDIR
+    header.add([0, 0, 1, 0, 1, 0]);
+    // ICONDIRENTRY
+    header.add([w & 0xFF, h & 0xFF, 0, 0, 1, 0, 32, 0]);
+    final size = pngBytes.length;
+    header.add([size & 0xFF, (size >> 8) & 0xFF, (size >> 16) & 0xFF, (size >> 24) & 0xFF]);
+    // offset = 6 (dir) + 16 (entry) = 22
+    header.add([22, 0, 0, 0]);
+    header.add(pngBytes);
+    return header.toBytes();
   }
 }

@@ -66,7 +66,17 @@ class Project {
     this.shared = false,
     this.buildTool = 'maven',
     this.icon,
+    this.appIconBase64,
     this.aiModel,
+    this.aiAccessMode,
+    this.aiProjectIndex,
+    this.aiProjectIndexAt,
+    this.emptyStateIcon,
+    this.emptyStateTitle,
+    this.emptyStateBackground,
+    this.emptyStateForeground,
+    this.emptyStateAiChatOpen = false,
+    List<String>? emptyStateCustomIcons,
     this.updatedAt,
     List<Map<String, dynamic>>? aiCustomModels,
     List<String>? aiHiddenModels,
@@ -76,6 +86,7 @@ class Project {
     List<ProjectMember>? members,
   })  : aiCustomModels = aiCustomModels ?? <Map<String, dynamic>>[],
         aiHiddenModels = aiHiddenModels ?? <String>[],
+        emptyStateCustomIcons = emptyStateCustomIcons ?? <String>[],
         scenes = scenes ?? [],
         sourceOverrides = sourceOverrides ?? <String, String>{},
         members = members ?? <ProjectMember>[];
@@ -106,8 +117,41 @@ class Project {
   /// Icon key for the project card. Null/empty means default folder icon.
   String? icon;
 
+  /// Optional application icon (PNG, base64). Used for exported/built app icon.
+  String? appIconBase64;
+
   /// Selected AI model id for this project.
   String? aiModel;
+
+  /// How the AI chat may change project documents: 'confirm' (apply only after
+  /// the user confirms) or 'full' (apply without asking).
+  String? aiAccessMode;
+
+  /// Indexed project text for AI chat (file tree + key file contents).
+  String? aiProjectIndex;
+
+  /// When [aiProjectIndex] was last built.
+  DateTime? aiProjectIndexAt;
+
+  /// Custom icon key for the empty editor area (no file selected).
+  String? emptyStateIcon;
+
+  /// Custom hint text for the empty editor area. Null keeps the default text.
+  String? emptyStateTitle;
+
+  /// Background color (`#RRGGBB`) of the empty editor area.
+  String? emptyStateBackground;
+
+  /// Text and icon color (`#RRGGBB`) of the empty editor area.
+  String? emptyStateForeground;
+
+  /// When true the AI chat is shown right away in the empty editor area;
+  /// otherwise only the button that opens it is shown.
+  bool emptyStateAiChatOpen;
+
+  /// Custom icons created in the icon studio for the empty editor area.
+  /// Stored as data URLs and kept even when another icon is selected.
+  final List<String> emptyStateCustomIcons;
 
   /// Last update timestamp (from server/local save).
   DateTime? updatedAt;
@@ -193,7 +237,23 @@ class Project {
         if (shared) 'shared': true,
         'buildTool': buildTool,
         if (icon != null && icon!.trim().isNotEmpty) 'icon': icon,
+        if (appIconBase64 != null && appIconBase64!.trim().isNotEmpty)
+          'appIconBase64': appIconBase64,
         if (aiModel != null && aiModel!.trim().isNotEmpty) 'aiModel': aiModel,
+        if (aiAccessMode != null && aiAccessMode!.trim().isNotEmpty)
+          'aiAccessMode': aiAccessMode,
+        if (aiProjectIndex != null && aiProjectIndex!.trim().isNotEmpty)
+          'aiProjectIndex': aiProjectIndex,
+        if (aiProjectIndexAt != null)
+          'aiProjectIndexAt': aiProjectIndexAt!.toIso8601String(),
+        // Always sent so resetting the empty-state styling also clears the
+        // values stored on the server.
+        'emptyStateIcon': emptyStateIcon,
+        'emptyStateTitle': emptyStateTitle,
+        'emptyStateBackground': emptyStateBackground,
+        'emptyStateForeground': emptyStateForeground,
+        'emptyStateAiChatOpen': emptyStateAiChatOpen,
+        'emptyStateCustomIcons': emptyStateCustomIcons,
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
         if (aiCustomModels.isNotEmpty) 'aiCustomModels': aiCustomModels,
         if (aiHiddenModels.isNotEmpty) 'aiHiddenModels': aiHiddenModels,
@@ -217,7 +277,22 @@ class Project {
       shared: json['shared'] as bool? ?? false,
       buildTool: (json['buildTool'] as String?) ?? 'maven',
       icon: (json['icon'] as String?)?.trim(),
+      appIconBase64: (json['appIconBase64'] as String?)?.trim(),
       aiModel: (json['aiModel'] as String?)?.trim(),
+      aiAccessMode: (json['aiAccessMode'] as String?)?.trim(),
+      aiProjectIndex: json['aiProjectIndex'] as String?,
+      aiProjectIndexAt: json['aiProjectIndexAt'] != null
+          ? DateTime.tryParse(json['aiProjectIndexAt'].toString())
+          : null,
+      emptyStateIcon: (json['emptyStateIcon'] as String?)?.trim(),
+      emptyStateTitle: (json['emptyStateTitle'] as String?)?.trim(),
+      emptyStateBackground: (json['emptyStateBackground'] as String?)?.trim(),
+      emptyStateForeground: (json['emptyStateForeground'] as String?)?.trim(),
+      emptyStateAiChatOpen: json['emptyStateAiChatOpen'] == true,
+      emptyStateCustomIcons: [
+        for (final icon in (json['emptyStateCustomIcons'] as List? ?? []))
+          if (icon.toString().trim().isNotEmpty) icon.toString().trim(),
+      ],
       updatedAt: json['updatedAt'] != null
           ? DateTime.tryParse(json['updatedAt'].toString())
           : null,
@@ -260,6 +335,15 @@ class Project {
         buildTool: buildTool,
         icon: icon,
         aiModel: aiModel,
+        aiAccessMode: aiAccessMode,
+        aiProjectIndex: aiProjectIndex,
+        aiProjectIndexAt: aiProjectIndexAt,
+        emptyStateIcon: emptyStateIcon,
+        emptyStateTitle: emptyStateTitle,
+        emptyStateBackground: emptyStateBackground,
+        emptyStateForeground: emptyStateForeground,
+        emptyStateAiChatOpen: emptyStateAiChatOpen,
+        emptyStateCustomIcons: List<String>.from(emptyStateCustomIcons),
         updatedAt: updatedAt,
         aiCustomModels: [
           for (final m in aiCustomModels) Map<String, dynamic>.from(m),

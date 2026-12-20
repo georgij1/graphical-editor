@@ -58,6 +58,10 @@ downloads/
 backend/build/
 backend/.gradle/
 
+# Gradle output of the Java microservices
+*-service/build/
+*-service/.gradle/
+
 # Local environment secrets
 .env
 .env.local

@@ -7,6 +7,7 @@ import '../../editor/build_analyzer.dart';
 import '../../auth/api_client.dart';
 import '../../l10n/app_localizations.dart';
 import '../../project/project.dart';
+import '../../project/default_app_icon.dart';
 import '../../project/project_history.dart';
 import 'build_report_dialog.dart';
 import 'user_avatar.dart';
@@ -28,6 +29,271 @@ Future<void> showProjectSettingsDialog(
     ),
   );
 }
+
+Future<void> showSectionManagementDialog(
+  BuildContext context, {
+  required EditorController controller,
+  required Project project,
+  bool closeParentOnDragMode = false,
+}) async {
+  final entries = <(String, String, IconData)>[
+    ('project_tree', context.tr('Project'), Icons.folder_copy_outlined),
+    ('components', context.tr('Components'), Icons.widgets_outlined),
+    ('outline', context.tr('Outline'), Icons.account_tree_outlined),
+    ('inspector', context.tr('Inspector'), Icons.tune_outlined),
+  ];
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      return StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: Text(ctx.tr('Manage sections')),
+            content: SizedBox(
+              width: 420,
+              child: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) {
+                  final values = controller.projectSettingsSectionsFor(project.id);
+                  final order = controller.projectSettingsSectionOrderFor(project.id);
+                  final zones = controller.projectSettingsSectionZonesFor(project.id);
+                  final byId = {for (final e in entries) e.$1: e};
+                  final ordered = [for (final id in order) if (byId[id] != null) byId[id]!];
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(ctx.tr('Choose which sections are visible for this project. Drag to reorder.'),
+                          style: Theme.of(ctx).textTheme.bodySmall),
+                      const SizedBox(height: 8),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        leading: const Icon(Icons.visibility_off_outlined, size: 20),
+                        title: Text(ctx.tr('Hide conditions')),
+                        subtitle: Text(ctx.tr('Rules that hide sections automatically.')),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              '${controller.projectSectionHideRulesFor(project.id).length}',
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                            const Icon(Icons.chevron_right, size: 18),
+                          ],
+                        ),
+                        onTap: () async {
+                          await _showSectionHideConditionsDialog(
+                            context,
+                            controller: controller,
+                            project: project,
+                          );
+                          setDialogState(() {});
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(ctx.tr('Drag sections on screen')),
+                        subtitle: Text(ctx.tr('Enable to drag and reorder sections directly in the editor.')),
+                        value: controller.projectSectionsDragMode,
+                        onChanged: (v) {
+                          controller.setProjectSectionsDragMode(v);
+                          setDialogState(() {});
+                          if (v) {
+                            // Dragging happens in the editor, so close both the
+                            // "Manage sections" sheet and the project settings
+                            // dialog itself; the drag banner explains the mode.
+                            final navigator = Navigator.of(ctx);
+                            navigator.pop();
+                            if (closeParentOnDragMode) navigator.pop();
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      SizedBox(
+                        height: 260,
+                        child: ReorderableListView.builder(
+                          buildDefaultDragHandles: false,
+                          itemCount: ordered.length,
+                          onReorder: (oldIndex, newIndex) async {
+                            await controller.reorderProjectSettingsSections(project.id, oldIndex, newIndex);
+                            setDialogState(() {});
+                          },
+                          itemBuilder: (context, index) {
+                            final e = ordered[index];
+                            return Material(
+                              key: ValueKey(e.$1),
+                              color: Colors.transparent,
+                              child: Row(
+                                children: <Widget>[
+                                  ReorderableDragStartListener(
+                                    index: index,
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                                      child: Icon(Icons.drag_indicator, size: 20),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: CheckboxListTile(
+                                      contentPadding: EdgeInsets.zero,
+                                      dense: true,
+                                      controlAffinity: ListTileControlAffinity.leading,
+                                      secondary: Icon(e.$3, size: 18),
+                                      title: Text(e.$2),
+                                      value: values[e.$1] ?? true,
+                                      onChanged: (v) async {
+                                        await controller.setProjectSettingsSectionVisible(project.id, e.$1, v ?? true);
+                                        setDialogState(() {});
+                                      },
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 8),
+                                    child: _ZoneButtons(
+                                      zone: zones[e.$1] ?? 'right',
+                                      onChanged: (zone) async {
+                                        await controller.setProjectSettingsSectionZone(project.id, e.$1, zone);
+                                        setDialogState(() {});
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: Text(ctx.tr('Close')),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}
+
+Future<void> _showSectionHideConditionsDialog(
+  BuildContext context, {
+  required EditorController controller,
+  required Project project,
+}) async {
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      return AlertDialog(
+        title: Text(ctx.tr('Hide conditions')),
+        content: SizedBox(
+          width: 560,
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              final rules = controller.projectSectionHideRulesFor(project.id);
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    ctx.tr('A section is hidden when any of its enabled conditions matches.'),
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  if (rules.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text(
+                        ctx.tr('No hide conditions. Sections stay visible.'),
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 360),
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: <Widget>[
+                            for (final rule in rules) ...<Widget>[
+                              _HideRuleCard(
+                                rule: rule,
+                                onChanged: (next) {
+                                  controller.setProjectSectionHideRules(
+                                    project.id,
+                                    <SectionHideRule>[
+                                      for (final item in rules)
+                                        item.id == rule.id ? next : item,
+                                    ],
+                                  );
+                                },
+                                onDelete: () {
+                                  controller.setProjectSectionHideRules(
+                                    project.id,
+                                    <SectionHideRule>[
+                                      for (final item in rules)
+                                        if (item.id != rule.id) item,
+                                    ],
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () {
+                        final used = rules.map((r) => r.section).toSet();
+                        var section = 'components';
+                        for (final id in EditorController.projectSettingsSectionIds) {
+                          if (!used.contains(id)) {
+                            section = id;
+                            break;
+                          }
+                        }
+                        controller.setProjectSectionHideRules(
+                          project.id,
+                          <SectionHideRule>[
+                            ...rules,
+                            SectionHideRule(
+                              id: 'rule-${DateTime.now().microsecondsSinceEpoch}',
+                              section: section,
+                              when: 'noFxml',
+                            ),
+                          ],
+                        );
+                      },
+                      icon: const Icon(Icons.add, size: 18),
+                      label: Text(ctx.tr('Add condition')),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        actions: <Widget>[
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(ctx.tr('Done')),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 
 /// Project settings: the name, a summary and every action that used to live in
 /// the card's overflow menu.
@@ -530,6 +796,11 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                             onPressed: _busy ? null : _showEditMainComponentsDialog,
                           ),
                           _ActionButton(
+                            icon: Icons.view_agenda_outlined,
+                            label: context.tr('Manage sections'),
+                            onPressed: _busy ? null : _showManageSectionsDialog,
+                          ),
+                          _ActionButton(
                             icon: Icons.copy_all_outlined,
                             label: context.tr('Duplicate'),
                             onPressed: _busy
@@ -915,6 +1186,13 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
     );
   }
 
+  Future<void> _showManageSectionsDialog() => showSectionManagementDialog(
+        context,
+        controller: controller,
+        project: widget.project,
+        closeParentOnDragMode: true,
+      );
+
   Future<void> _showEditMainComponentsDialog() async {
     final packageCtrl = TextEditingController(text: widget.project.package);
     final mainClassCtrl = TextEditingController(text: widget.project.mainClass);
@@ -923,10 +1201,11 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
       context: context,
       builder: (ctx) {
         return StatefulBuilder(builder: (ctx, setDialogState) {
+          final theme = Theme.of(ctx);
           return AlertDialog(
             title: Text(ctx.tr('Edit main components')),
             content: SizedBox(
-              width: 420,
+              width: 460,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -953,6 +1232,76 @@ class _ProjectSettingsDialogState extends State<ProjectSettingsDialog> {
                       border: const OutlineInputBorder(),
                       isDense: true,
                     ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Divider(height: 1),
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: controller,
+                    builder: (context, _) {
+                      final hasAppIcon = (widget.project.appIconBase64 ?? '').trim().isNotEmpty;
+                      return Row(
+                        children: <Widget>[
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            alignment: Alignment.center,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: projectIconWidget(
+                                hasAppIcon ? widget.project.appIconBase64 : kDefaultAppIconDataUrl,
+                                size: 32,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(ctx.tr('Application icon'), style: theme.textTheme.bodyMedium),
+                                Text(
+                                  hasAppIcon
+                                      ? ctx.tr('Used for the exported/built app (window and exe icon).')
+                                      : ctx.tr('No custom icon selected. The default OS icon will be used.'),
+                                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              var selected = await showIconPickerDialog(
+                                context,
+                                currentIcon: widget.project.appIconBase64,
+                              );
+                              if (selected != null) {
+                                if (!selected.startsWith('data:image') && kProjectIcons.containsKey(selected)) {
+                                  selected = await iconKeyToDataUrl(selected);
+                                }
+                                controller.setProjectAppIcon(widget.project, selected);
+                              }
+                            },
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            label: Text(ctx.tr('Change')),
+                          ),
+                          if (hasAppIcon) ...<Widget>[
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: ctx.tr('Remove'),
+                              onPressed: () => controller.setProjectAppIcon(widget.project, null),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -2358,6 +2707,217 @@ class _DialogHeader extends StatelessWidget {
             icon: const Icon(Icons.close, size: 18),
             visualDensity: VisualDensity.compact,
             color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Two compact buttons that place a section in the left or the right editor
+/// panel. Kept next to the drag handle in "Manage sections" so the panel can be
+/// changed even when dragging is awkward.
+class _ZoneButtons extends StatelessWidget {
+  const _ZoneButtons({required this.zone, required this.onChanged});
+
+  final String zone;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget segment(String value, IconData icon, String tooltip) {
+      final selected = zone == value;
+      return Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: selected ? null : () => onChanged(value),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeOut,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? theme.colorScheme.primary : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Icon(
+              icon,
+              size: 15,
+              color: selected
+                  ? theme.colorScheme.onPrimary
+                  : theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          segment('left', Icons.align_horizontal_left_rounded, context.tr('Left panel')),
+          const SizedBox(width: 2),
+          segment('right', Icons.align_horizontal_right_rounded, context.tr('Right panel')),
+        ],
+      ),
+    );
+  }
+}
+
+String _hideSectionLabel(BuildContext context, String id) {
+  switch (id) {
+    case 'project_tree':
+      return context.tr('Project');
+    case 'components':
+      return context.tr('Components');
+    case 'outline':
+      return context.tr('Outline');
+    case 'inspector':
+      return context.tr('Inspector');
+    default:
+      return id;
+  }
+}
+
+IconData _hideSectionIcon(String id) {
+  switch (id) {
+    case 'project_tree':
+      return Icons.folder_copy_outlined;
+    case 'components':
+      return Icons.widgets_outlined;
+    case 'outline':
+      return Icons.account_tree_outlined;
+    case 'inspector':
+      return Icons.tune_outlined;
+    default:
+      return Icons.view_agenda_outlined;
+  }
+}
+
+String _hideConditionLabel(BuildContext context, String when) {
+  switch (when) {
+    case 'noFxml':
+      return context.tr('No FXML is open');
+    case 'noDocument':
+      return context.tr('No document is open');
+    case 'aiFullScreen':
+      return context.tr('AI chat is full screen');
+    case 'always':
+      return context.tr('Always');
+    case 'never':
+      return context.tr('Never');
+    default:
+      return when;
+  }
+}
+
+/// One editable row of the "Hide conditions" editor: which section, which
+/// condition, whether it is enabled, and a delete button.
+class _HideRuleCard extends StatelessWidget {
+  const _HideRuleCard({
+    required this.rule,
+    required this.onChanged,
+    required this.onDelete,
+  });
+
+  final SectionHideRule rule;
+  final ValueChanged<SectionHideRule> onChanged;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      padding: const EdgeInsets.fromLTRB(10, 4, 4, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                _hideSectionIcon(rule.section),
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    isDense: true,
+                    value: rule.section,
+                    items: <DropdownMenuItem<String>>[
+                      for (final id in EditorController.projectSettingsSectionIds)
+                        DropdownMenuItem<String>(
+                          value: id,
+                          child: Text(_hideSectionLabel(context, id)),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        onChanged(rule.copyWith(section: value));
+                      }
+                    },
+                  ),
+                ),
+              ),
+              Tooltip(
+                message: context.tr('Enable condition'),
+                child: Switch(
+                  value: rule.enabled,
+                  onChanged: (value) => onChanged(rule.copyWith(enabled: value)),
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('Remove condition'),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: onDelete,
+              ),
+            ],
+          ),
+          Row(
+            children: <Widget>[
+              Text(
+                '${context.tr('Hide if')}:',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    isDense: true,
+                    value: rule.when,
+                    items: <DropdownMenuItem<String>>[
+                      for (final when in EditorController.sectionHideConditions)
+                        DropdownMenuItem<String>(
+                          value: when,
+                          child: Text(_hideConditionLabel(context, when)),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        onChanged(rule.copyWith(when: value));
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
