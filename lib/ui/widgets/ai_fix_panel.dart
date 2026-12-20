@@ -79,6 +79,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   int _suggestionsSeconds = 0;
   Timer? _suggestionTicker;
   bool _suggestionCheckScheduled = false;
+  bool _showSuggestions = false;
   String? _lastProjectId;
   int _lastLanguageCount = 0;
   final List<String> _pendingImages = <String>[]; // base64 (no data: prefix)
@@ -945,24 +946,37 @@ class _AiChatPanelState extends State<AiChatPanel> {
 
   void _newChat() {
     widget.controller.createAiChat();
-    setState(() {});
+    setState(() => _showSuggestions = false);
   }
 
   void _maybeLoadSuggestions() {
     final project = widget.controller.currentProject;
     final chat = widget.controller.activeAiChat;
     if (project == null || chat == null || chat.messages.isNotEmpty) return;
+    _loadProjectSuggestions(project.id);
+  }
+
+  void _openSuggestions() {
+    final project = widget.controller.currentProject;
+    if (project == null) return;
+    setState(() => _showSuggestions = true);
+    _loadProjectSuggestions(project.id, force: _suggestions.isEmpty && !_suggestionsLoading);
+  }
+
+  Future<void> _loadProjectSuggestions(String projectId, {bool force = false}) async {
     if (_suggestionsLoading) return;
-    if (_suggestionsProjectId == project.id && _suggestions.isNotEmpty) return;
-    final cached = widget.controller.aiProjectSuggestions(project.id);
-    if (cached != null && cached.isNotEmpty) {
+    if (_suggestionsProjectId == projectId && _suggestions.isNotEmpty && !force) {
+      return;
+    }
+    final cached = widget.controller.aiProjectSuggestions(projectId);
+    if (cached != null && cached.isNotEmpty && !force) {
       setState(() {
-        _suggestionsProjectId = project.id;
+        _suggestionsProjectId = projectId;
         _suggestions = cached;
       });
       return;
     }
-    _generateSuggestions(project.id);
+    await _generateSuggestions(projectId, force: force);
   }
 
   Future<void> _generateSuggestions(String projectId, {bool force = false}) async {
@@ -1064,10 +1078,12 @@ class _AiChatPanelState extends State<AiChatPanel> {
     _input.text = suggestion;
     _input.selection =
         TextSelection.collapsed(offset: suggestion.length);
-    setState(() {});
+    setState(() => _showSuggestions = false);
   }
 
-  Widget _suggestionsView() {
+  Widget _suggestionsOverlay() => _suggestionsView(overlay: true);
+
+  Widget _suggestionsView({bool overlay = false}) {
     final theme = Theme.of(context);
     final project = widget.controller.currentProject;
     return Center(
@@ -1098,6 +1114,13 @@ class _AiChatPanelState extends State<AiChatPanel> {
                         ? null
                         : () => _generateSuggestions(project.id, force: true),
                     icon: const Icon(Icons.refresh, size: 16),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                if (overlay)
+                  IconButton(
+                    tooltip: context.tr('Close'),
+                    onPressed: () => setState(() => _showSuggestions = false),
+                    icon: const Icon(Icons.close, size: 16),
                     visualDensity: VisualDensity.compact,
                   ),
               ],
@@ -1335,6 +1358,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
         _showSlashHelp();
       case '/new':
         widget.controller.createAiChat();
+        _showSuggestions = false;
       case '/clear':
         final id = widget.controller.activeAiChat?.id;
         if (id != null) widget.controller.deleteAiChat(id);
@@ -1427,7 +1451,10 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       tooltip: context.tr('New chat'),
                       icon: const Icon(Icons.add_comment_outlined, size: 18),
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() => controller.createAiChat()),
+                      onPressed: () => setState(() {
+                        controller.createAiChat();
+                        _showSuggestions = false;
+                      }),
                     ),
                   if (widget.compact && widget.onExpand != null)
                     IconButton(
@@ -1498,7 +1525,10 @@ class _AiChatPanelState extends State<AiChatPanel> {
                                         ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
                                         : Colors.transparent,
                                     child: InkWell(
-                                      onTap: () => setState(() => controller.selectAiChat(chat.id)),
+                                      onTap: () => setState(() {
+                                        controller.selectAiChat(chat.id);
+                                        _showSuggestions = false;
+                                      }),
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                                         child: Row(
@@ -1570,6 +1600,17 @@ class _AiChatPanelState extends State<AiChatPanel> {
                             _modelPicker(),
                             if (!widget.compact) _modelAttachmentBadge(),
                             _accessModeChip(),
+                            if (active != null &&
+                                active.messages.isNotEmpty &&
+                                widget.controller.currentProject != null)
+                              TextButton.icon(
+                                onPressed: _openSuggestions,
+                                icon: const Icon(Icons.auto_awesome, size: 16),
+                                label: Text(context.tr('Project suggestions')),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1584,32 +1625,34 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       Expanded(
                         child: active == null
                             ? Center(child: Text(context.tr('No chat selected')))
-                            : active.messages.isEmpty
-                                ? _suggestionsView()
-                                : ListView.builder(
-                                controller: _scroll,
-                                padding: const EdgeInsets.all(8),
-                                itemCount: active.messages.length +
-                                    (_busy &&
-                                            (active.messages.isEmpty ||
-                                                active.messages.last.role == AiChatRole.user)
-                                        ? 1
-                                        : 0),
-                                itemBuilder: (context, index) {
-                                  final showPending = _busy &&
-                                      (active.messages.isEmpty ||
-                                          active.messages.last.role == AiChatRole.user);
-                                  if (showPending && index == active.messages.length) {
-                                    return Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 8),
-                                      child: Row(
-                                        children: <Widget>[
-                                          const SizedBox(
-                                            width: 16,
-                                            height: 16,
-                                            child: CircularProgressIndicator(strokeWidth: 2),
-                                          ),
-                                          const SizedBox(width: 8),
+                            : _showSuggestions && active.messages.isNotEmpty
+                                ? _suggestionsOverlay()
+                                : active.messages.isEmpty
+                                    ? _suggestionsView()
+                                    : ListView.builder(
+                                        controller: _scroll,
+                                        padding: const EdgeInsets.all(8),
+                                        itemCount: active.messages.length +
+                                            (_busy &&
+                                                    (active.messages.isEmpty ||
+                                                        active.messages.last.role == AiChatRole.user)
+                                                ? 1
+                                                : 0),
+                                        itemBuilder: (context, index) {
+                                          final showPending = _busy &&
+                                              (active.messages.isEmpty ||
+                                                  active.messages.last.role == AiChatRole.user);
+                                          if (showPending && index == active.messages.length) {
+                                            return Padding(
+                                              padding: const EdgeInsets.symmetric(vertical: 8),
+                                              child: Row(
+                                                children: <Widget>[
+                                                  const SizedBox(
+                                                    width: 16,
+                                                    height: 16,
+                                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                                  ),
+                                                  const SizedBox(width: 8),
                                           Text('${context.tr('Thinking...')} ${_elapsedSeconds}s',
                                               style: const TextStyle(fontSize: 12)),
                                         ],
