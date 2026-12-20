@@ -708,6 +708,7 @@ class AppLocalizations {
     'Open a file in the editor to apply the code.':
         'Откройте файл в редакторе, чтобы применить код.',
     'Applied to': 'Применено к',
+    'Applied': 'Применено',
     'The assistant code will be written to': 'Код ИИ будет записан в',
     'Continue?': 'Продолжить?',
     'Russian': 'Русский',

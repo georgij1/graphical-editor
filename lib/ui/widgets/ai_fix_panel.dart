@@ -63,6 +63,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   final Map<AiChatMessage, String> _translationTargets = <AiChatMessage, String>{};
   final Map<AiChatMessage, DateTime> _translationStarted = <AiChatMessage, DateTime>{};
   final Set<AiChatMessage> _translationCancelled = <AiChatMessage>{};
+  final Set<String> _appliedCode = <String>{};
   Timer? _translationTicker;
   List<String> _suggestions = const <String>[];
   bool _suggestionsLoading = false;
@@ -1945,6 +1946,84 @@ class _AiChatPanelState extends State<AiChatPanel> {
     );
   }
 
+  Widget _applyButton(List<String> blocks) {
+    final code = blocks.last;
+    if (widget.compact) {
+      return FilledButton.icon(
+        onPressed: _expandChat,
+        icon: const Icon(Icons.open_in_full, size: 14),
+        label: Text(context.tr('Open in full chat')),
+        style: FilledButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+        ),
+      );
+    }
+    if (_appliedCode.contains(code)) {
+      return FilledButton.icon(
+        onPressed: null,
+        icon: const Icon(Icons.check_circle_outline, size: 14),
+        label: Text(context.tr('Applied')),
+        style: FilledButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+        ),
+      );
+    }
+    return FilledButton.icon(
+      onPressed: () async {
+        if (!widget.controller.canApplyAiCode) {
+          final target = _defaultApplyTarget(code);
+          if (target == null) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(context.tr(
+                    'Open a file in the editor to apply the code.')),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+            return;
+          }
+          final ok = await _confirmApplyTo(target.label);
+          if (!ok || !mounted) return;
+          final applied =
+              widget.controller.applyCodeToPath(target.path, code);
+          if (!mounted) return;
+          if (!applied) return;
+          if (mounted) setState(() => _appliedCode.add(code));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('${context.tr('Applied to')} ${target.label}'),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          return;
+        }
+        // Read the mode again right before applying: the panel may have been
+        // opened before the setting changed.
+        final mode = await widget.controller.readAiAccessMode();
+        if (!mounted) return;
+        // Ask whenever either the stored setting or the mode shown in this
+        // panel is "with confirmation".
+        final needsConfirm = mode == EditorController.aiAccessConfirm ||
+            _accessMode == EditorController.aiAccessConfirm;
+        setState(() => _accessMode = mode);
+        if (needsConfirm) {
+          final ok = await _confirmAiApply();
+          if (!ok || !mounted) return;
+        }
+        widget.controller.applyAiFixResult(code);
+        if (mounted) setState(() => _appliedCode.add(code));
+      },
+      icon: const Icon(Icons.check, size: 14),
+      label: Text(context.tr('Apply to editor')),
+      style: FilledButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+      ),
+    );
+  }
+
   Widget _buildMessage(BuildContext context, AiChatMessage msg) {
     final theme = Theme.of(context);
     final isUser = msg.role == AiChatRole.user;
@@ -2109,67 +2188,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       (widget.compact ||
                           widget.controller.canApplyAiCode ||
                           widget.controller.currentProject != null))
-                    FilledButton.icon(
-                      onPressed: widget.compact
-                          ? _expandChat
-                          : () async {
-                              if (!widget.controller.canApplyAiCode) {
-                                final target = _defaultApplyTarget(blocks.last);
-                                if (target == null) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(context.tr(
-                                          'Open a file in the editor to apply the code.')),
-                                      behavior: SnackBarBehavior.floating,
-                                    ),
-                                  );
-                                  return;
-                                }
-                                final ok = await _confirmApplyTo(target.label);
-                                if (!ok || !mounted) return;
-                                widget.controller
-                                    .applyCodeToPath(target.path, blocks.last);
-                                if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                        '${context.tr('Applied to')} ${target.label}'),
-                                    behavior: SnackBarBehavior.floating,
-                                  ),
-                                );
-                                return;
-                              }
-                              // Read the mode again right before applying: the panel
-                              // may have been opened before the setting changed.
-                              final mode =
-                                  await widget.controller.readAiAccessMode();
-                              if (!mounted) return;
-                              // Ask whenever either the stored setting or the mode
-                              // shown in this panel is "with confirmation".
-                              final needsConfirm =
-                                  mode == EditorController.aiAccessConfirm ||
-                                      _accessMode == EditorController.aiAccessConfirm;
-                              setState(() => _accessMode = mode);
-                              if (needsConfirm) {
-                                final ok = await _confirmAiApply();
-                                if (!ok || !mounted) return;
-                              }
-                              widget.controller.applyAiFixResult(blocks.last);
-                            },
-                      icon: Icon(
-                        widget.compact ? Icons.open_in_full : Icons.check,
-                        size: 14,
-                      ),
-                      label: Text(context.tr(
-                        widget.compact
-                            ? 'Open in full chat'
-                            : 'Apply to editor',
-                      )),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                    ),
+                    _applyButton(blocks),
                 ],
               ),
             ),
