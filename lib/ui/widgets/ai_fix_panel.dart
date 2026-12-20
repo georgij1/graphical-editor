@@ -136,6 +136,12 @@ class _AiChatPanelState extends State<AiChatPanel> {
       _lastLanguageCount = languageCount;
       setState(() {});
     }
+    final projectMode = widget.controller.currentProject?.aiAccessMode;
+    if ((projectMode == EditorController.aiAccessFull ||
+            projectMode == EditorController.aiAccessConfirm) &&
+        projectMode != _accessMode) {
+      setState(() => _accessMode = projectMode!);
+    }
     _scheduleSuggestionCheck();
   }
 
@@ -2096,7 +2102,18 @@ class _AiChatPanelState extends State<AiChatPanel> {
                   if (blocks.isNotEmpty && widget.controller.aiChatApply != null)
                     FilledButton.icon(
                       onPressed: () async {
-                        if (_accessMode == EditorController.aiAccessConfirm) {
+                        // Read the mode again right before applying: the panel
+                        // may have been opened before the setting changed.
+                        final mode =
+                            await widget.controller.readAiAccessMode();
+                        if (!mounted) return;
+                        // Ask whenever either the stored setting or the mode
+                        // shown in this panel is "with confirmation".
+                        final needsConfirm =
+                            mode == EditorController.aiAccessConfirm ||
+                                _accessMode == EditorController.aiAccessConfirm;
+                        setState(() => _accessMode = mode);
+                        if (needsConfirm) {
                           final ok = await _confirmAiApply();
                           if (!ok || !mounted) return;
                         }
