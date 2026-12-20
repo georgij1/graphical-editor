@@ -1317,7 +1317,6 @@ class _AiChatPanelState extends State<AiChatPanel> {
   }
 
   void _showSlashHelp() {
-    final theme = Theme.of(context);
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
