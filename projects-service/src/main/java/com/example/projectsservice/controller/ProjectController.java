@@ -221,6 +221,21 @@ public class ProjectController {
         } else if (existing != null && existing.emptyStateCustomIcons != null) {
             p.emptyStateCustomIcons = existing.emptyStateCustomIcons;
         }
+        if (body.containsKey("appliedAiCodeBlocks")) {
+            p.appliedAiCodeBlocks = new ArrayList<>();
+            Object rawCodes = body.get("appliedAiCodeBlocks");
+            if (rawCodes instanceof List) {
+                for (Object item : (List<?>) rawCodes) {
+                    if (item == null) continue;
+                    String value = String.valueOf(item).trim();
+                    if (!value.isEmpty() && !p.appliedAiCodeBlocks.contains(value)) {
+                        p.appliedAiCodeBlocks.add(value);
+                    }
+                }
+            }
+        } else if (existing != null && existing.appliedAiCodeBlocks != null) {
+            p.appliedAiCodeBlocks = existing.appliedAiCodeBlocks;
+        }
         Object aiCustomModels = body.get("aiCustomModels");
         if (aiCustomModels instanceof List) {
             p.aiCustomModels = new ArrayList<>();

@@ -30,6 +30,7 @@ public class SharedProject {
     public String emptyStateForeground;
     public Boolean emptyStateAiChatOpen;
     public List<String> emptyStateCustomIcons = new ArrayList<>();
+    public List<String> appliedAiCodeBlocks = new ArrayList<>();
     public List<Map<String, Object>> aiCustomModels = new ArrayList<>();
     public List<String> aiHiddenModels = new ArrayList<>();
     public boolean aiHiddenDefaultsSeeded = false;

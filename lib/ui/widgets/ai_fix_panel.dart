@@ -90,6 +90,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
     super.initState();
     _lastProjectId = widget.controller.currentProject?.id;
     _lastLanguageCount = widget.controller.translationLanguages.length;
+    _syncAppliedCodes();
     widget.controller.addListener(_onControllerChanged);
     _loadModels();
     _loadAccessMode();
@@ -123,6 +124,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   void _onControllerChanged() {
     if (!mounted) return;
     _consumePendingPrompt();
+    _syncAppliedCodes();
     final pid = widget.controller.currentProject?.id;
     if (pid != _lastProjectId) {
       _lastProjectId = pid;
@@ -1257,6 +1259,18 @@ class _AiChatPanelState extends State<AiChatPanel> {
     }
   }
 
+  /// Seeds the applied-code set from the current project's stored
+  /// applied AI code blocks (survives reloads).
+  void _syncAppliedCodes() {
+    final project = widget.controller.currentProject;
+    if (project == null) return;
+    for (final code in project.appliedAiCodeBlocks) {
+      if (code.isNotEmpty && !_appliedCode.contains(code)) {
+        _appliedCode.add(code);
+      }
+    }
+  }
+
   List<String> _extractCodeBlocks(String text) {
     final blocks = <String>[];
     final re = RegExp(r'```[^\n]*\n([\s\S]*?)```', multiLine: true);
@@ -1991,6 +2005,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
           if (!mounted) return;
           if (!applied) return;
           if (mounted) setState(() => _appliedCode.add(code));
+          widget.controller.recordAppliedAiCode(code);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('${context.tr('Applied to')} ${target.label}'),
@@ -2014,6 +2029,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
         }
         widget.controller.applyAiFixResult(code);
         if (mounted) setState(() => _appliedCode.add(code));
+        widget.controller.recordAppliedAiCode(code);
       },
       icon: const Icon(Icons.check, size: 14),
       label: Text(context.tr('Apply to editor')),

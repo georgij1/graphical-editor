@@ -678,6 +678,16 @@ class EditorController extends ChangeNotifier {
     if (apply != null) apply(fixed);
   }
 
+  /// Records [code] as an applied AI code block on the current project so
+  /// the "Applied" state survives reloads.
+  void recordAppliedAiCode(String code) {
+    final project = _currentProject;
+    if (project == null || code.isEmpty) return;
+    if (project.appliedAiCodeBlocks.contains(code)) return;
+    project.appliedAiCodeBlocks.add(code);
+    _persist(explicit: true);
+  }
+
   void requestGenerateTestsForCurrentFile() {
     final path = codePath;
     final source = codeContent;

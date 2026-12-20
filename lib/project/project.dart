@@ -77,6 +77,7 @@ class Project {
     this.emptyStateForeground,
     this.emptyStateAiChatOpen = false,
     List<String>? emptyStateCustomIcons,
+    List<String>? appliedAiCodeBlocks,
     this.updatedAt,
     List<Map<String, dynamic>>? aiCustomModels,
     List<String>? aiHiddenModels,
@@ -87,6 +88,8 @@ class Project {
   })  : aiCustomModels = aiCustomModels ?? <Map<String, dynamic>>[],
         aiHiddenModels = aiHiddenModels ?? <String>[],
         emptyStateCustomIcons = emptyStateCustomIcons ?? <String>[],
+        appliedAiCodeBlocks =
+            appliedAiCodeBlocks ?? <String>[],
         scenes = scenes ?? [],
         sourceOverrides = sourceOverrides ?? <String, String>{},
         members = members ?? <ProjectMember>[];
@@ -152,6 +155,10 @@ class Project {
   /// Custom icons created in the icon studio for the empty editor area.
   /// Stored as data URLs and kept even when another icon is selected.
   final List<String> emptyStateCustomIcons;
+
+  /// AI code blocks from chat messages that were applied to the project.
+  /// Kept so the "Applied" state survives reloads.
+  final List<String> appliedAiCodeBlocks;
 
   /// Last update timestamp (from server/local save).
   DateTime? updatedAt;
@@ -254,6 +261,7 @@ class Project {
         'emptyStateForeground': emptyStateForeground,
         'emptyStateAiChatOpen': emptyStateAiChatOpen,
         'emptyStateCustomIcons': emptyStateCustomIcons,
+        'appliedAiCodeBlocks': appliedAiCodeBlocks,
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
         if (aiCustomModels.isNotEmpty) 'aiCustomModels': aiCustomModels,
         if (aiHiddenModels.isNotEmpty) 'aiHiddenModels': aiHiddenModels,
@@ -292,6 +300,10 @@ class Project {
       emptyStateCustomIcons: [
         for (final icon in (json['emptyStateCustomIcons'] as List? ?? []))
           if (icon.toString().trim().isNotEmpty) icon.toString().trim(),
+      ],
+      appliedAiCodeBlocks: [
+        for (final code in (json['appliedAiCodeBlocks'] as List? ?? []))
+          if (code.toString().trim().isNotEmpty) code.toString().trim(),
       ],
       updatedAt: json['updatedAt'] != null
           ? DateTime.tryParse(json['updatedAt'].toString())
@@ -344,6 +356,7 @@ class Project {
         emptyStateForeground: emptyStateForeground,
         emptyStateAiChatOpen: emptyStateAiChatOpen,
         emptyStateCustomIcons: List<String>.from(emptyStateCustomIcons),
+        appliedAiCodeBlocks: List<String>.from(appliedAiCodeBlocks),
         updatedAt: updatedAt,
         aiCustomModels: [
           for (final m in aiCustomModels) Map<String, dynamic>.from(m),
