@@ -47,6 +47,7 @@ class _GradleEditorState extends State<GradleEditor> {
     widget.controller.addListener(_onControllerChanged);
     _editorScrollController.addListener(_onEditorScroll);
     widget.controller.aiFixHandler = _fixWithAi;
+    widget.controller.aiApplyHandler = _applyAiSuggestion;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _syncHighlighting();
@@ -90,6 +91,9 @@ class _GradleEditorState extends State<GradleEditor> {
     _remoteCheckSeq++;
     if (identical(widget.controller.aiFixHandler, _fixWithAi)) {
       widget.controller.aiFixHandler = null;
+    }
+    if (identical(widget.controller.aiApplyHandler, _applyAiSuggestion)) {
+      widget.controller.aiApplyHandler = null;
     }
     _editorScrollController.removeListener(_onEditorScroll);
     widget.controller.removeListener(_onControllerChanged);
@@ -148,6 +152,16 @@ class _GradleEditorState extends State<GradleEditor> {
       ));
   }
 
+  void _applyAiSuggestion(String fixed) {
+    if (!mounted) return;
+    _text.text = fixed;
+    setState(() {
+      _remoteIssues = const <BuildDiagnostic>[];
+    });
+    widget.controller.applyCode(_text.text);
+    _scheduleRemoteCheck();
+  }
+
   Future<void> _fixWithAi() async {
     widget.controller.openAiFixPanel(
       newChat: true,
@@ -156,15 +170,7 @@ class _GradleEditorState extends State<GradleEditor> {
       errors: _remoteIssues
           .map((d) => '${d.kind} line ${d.line}: ${d.message}')
           .toList(),
-      onApply: (fixed) {
-        if (!mounted) return;
-        _text.text = fixed;
-        setState(() {
-          _remoteIssues = const <BuildDiagnostic>[];
-        });
-        widget.controller.applyCode(_text.text);
-        _scheduleRemoteCheck();
-      },
+      onApply: _applyAiSuggestion,
     );
   }
 

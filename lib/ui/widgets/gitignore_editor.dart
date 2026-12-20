@@ -41,6 +41,7 @@ class _GitignoreEditorState extends State<GitignoreEditor> {
     widget.controller.addListener(_onControllerChanged);
     _focusNode.addListener(_onFocusChanged);
     widget.controller.aiFixHandler = _fixWithAi;
+    widget.controller.aiApplyHandler = _applyAiSuggestion;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncHighlighting();
     });
@@ -66,6 +67,9 @@ class _GitignoreEditorState extends State<GitignoreEditor> {
     _hideSuggestions();
     if (identical(widget.controller.aiFixHandler, _fixWithAi)) {
       widget.controller.aiFixHandler = null;
+    }
+    if (identical(widget.controller.aiApplyHandler, _applyAiSuggestion)) {
+      widget.controller.aiApplyHandler = null;
     }
     widget.controller.removeListener(_onControllerChanged);
     _text.removeListener(_onChanged);
@@ -124,20 +128,22 @@ class _GitignoreEditorState extends State<GitignoreEditor> {
       ));
   }
 
+  void _applyAiSuggestion(String fixed) {
+    if (!mounted) return;
+    _text.text = fixed;
+    setState(() {
+      _validation = _validate(_text.text);
+    });
+    widget.controller.applyCode(_text.text);
+  }
+
   Future<void> _fixWithAi() async {
     widget.controller.openAiFixPanel(
       newChat: true,
       path: widget.controller.codePath,
       source: _text.text,
       errors: _validation.issues.map((i) => i.toString()).toList(),
-      onApply: (fixed) {
-        if (!mounted) return;
-        _text.text = fixed;
-        setState(() {
-          _validation = _validate(_text.text);
-        });
-        widget.controller.applyCode(_text.text);
-      },
+      onApply: _applyAiSuggestion,
     );
   }
 

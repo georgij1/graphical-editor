@@ -73,6 +73,7 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
     _focusNode.addListener(_onFocusChanged);
     _editorScrollController.addListener(_onEditorScroll);
     widget.controller.aiFixHandler = _fixWithAi;
+    widget.controller.aiApplyHandler = _applyAiSuggestion;
     _recordLocalCheckSnapshot(_text.text, _validation);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncHighlighting();
@@ -116,6 +117,9 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
     _hideSuggestions();
     if (identical(widget.controller.aiFixHandler, _fixWithAi)) {
       widget.controller.aiFixHandler = null;
+    }
+    if (identical(widget.controller.aiApplyHandler, _applyAiSuggestion)) {
+      widget.controller.aiApplyHandler = null;
     }
     widget.controller.removeListener(_onControllerChanged);
     _text.removeListener(_onChanged);
@@ -178,22 +182,24 @@ class _MarkdownEditorState extends State<MarkdownEditor> {
       ));
   }
 
+  void _applyAiSuggestion(String fixed) {
+    if (!mounted) return;
+    _text.text = fixed;
+    final validation = _validate(_text.text);
+    setState(() {
+      _validation = validation;
+    });
+    widget.controller.applyCode(_text.text);
+    _recordLocalCheckSnapshot(_text.text, validation);
+  }
+
   Future<void> _fixWithAi() async {
     widget.controller.openAiFixPanel(
       newChat: true,
       path: widget.controller.codePath,
       source: _text.text,
       errors: _validation.issues.map((i) => i.toString()).toList(),
-      onApply: (fixed) {
-        if (!mounted) return;
-        _text.text = fixed;
-        final validation = _validate(_text.text);
-        setState(() {
-          _validation = validation;
-        });
-        widget.controller.applyCode(_text.text);
-        _recordLocalCheckSnapshot(_text.text, validation);
-      },
+      onApply: _applyAiSuggestion,
     );
   }
 

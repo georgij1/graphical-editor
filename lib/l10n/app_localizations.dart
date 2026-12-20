@@ -704,6 +704,7 @@ class AppLocalizations {
     'Translating to': 'Перевод на',
     'sec': 'с',
     'Translate': 'Перевести',
+    'Open in full chat': 'Открыть в полном чате',
     'Russian': 'Русский',
     'English': 'Английский',
     'German': 'Немецкий',

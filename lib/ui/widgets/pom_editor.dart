@@ -36,6 +36,7 @@ class _PomEditorState extends State<PomEditor> {
     _text.addListener(_onChanged);
     widget.controller.addListener(_onControllerChanged);
     widget.controller.aiFixHandler = _fixWithAi;
+    widget.controller.aiApplyHandler = _applyAiSuggestion;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncHighlighting();
     });
@@ -59,6 +60,9 @@ class _PomEditorState extends State<PomEditor> {
   void dispose() {
     if (identical(widget.controller.aiFixHandler, _fixWithAi)) {
       widget.controller.aiFixHandler = null;
+    }
+    if (identical(widget.controller.aiApplyHandler, _applyAiSuggestion)) {
+      widget.controller.aiApplyHandler = null;
     }
     widget.controller.removeListener(_onControllerChanged);
     _text.removeListener(_onChanged);
@@ -150,6 +154,15 @@ class _PomEditorState extends State<PomEditor> {
       ));
   }
 
+  void _applyAiSuggestion(String fixed) {
+    if (!mounted) return;
+    _text.text = fixed;
+    setState(() {
+      _validation = _validate(_text.text);
+    });
+    widget.controller.applyCode(_text.text);
+  }
+
   Future<void> _fixWithAi() async {
     widget.controller.openAiFixPanel(
       newChat: true,
@@ -158,14 +171,7 @@ class _PomEditorState extends State<PomEditor> {
       errors: _validation.issues
           .map((i) => i.toString())
           .toList(),
-      onApply: (fixed) {
-        if (!mounted) return;
-        _text.text = fixed;
-        setState(() {
-          _validation = _validate(_text.text);
-        });
-        widget.controller.applyCode(_text.text);
-      },
+      onApply: _applyAiSuggestion,
     );
   }
 

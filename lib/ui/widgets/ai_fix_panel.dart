@@ -1322,13 +1322,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
                       tooltip: context.tr('Expand'),
                       icon: const Icon(Icons.open_in_full, size: 18),
                       visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        if (_input.text.trim().isNotEmpty) {
-                          widget.controller
-                              .setAiChatPendingPrompt(_input.text);
-                        }
-                        widget.onExpand!();
-                      },
+                      onPressed: _expandChat,
                     )
                   else
                     IconButton(
@@ -1828,6 +1822,18 @@ class _AiChatPanelState extends State<AiChatPanel> {
   }
   static const String _showOriginalValue = '__original__';
 
+  /// Moves the conversation (and the typed draft) into the full-size chat.
+  void _expandChat() {
+    if (_input.text.trim().isNotEmpty) {
+      widget.controller.setAiChatPendingPrompt(_input.text);
+    }
+    if (widget.onExpand != null) {
+      widget.onExpand!();
+    } else {
+      widget.controller.openAiChatPanel(fullScreen: true);
+    }
+  }
+
   String _translationLanguageLabel(TranslationLanguage language) =>
       language.localizeName
           ? context.tr(language.englishName)
@@ -2099,28 +2105,38 @@ class _AiChatPanelState extends State<AiChatPanel> {
                     ),
                   ),
                   _translateButton(msg),
-                  if (blocks.isNotEmpty && widget.controller.aiChatApply != null)
+                  if (blocks.isNotEmpty &&
+                      (widget.compact || widget.controller.canApplyAiCode))
                     FilledButton.icon(
-                      onPressed: () async {
-                        // Read the mode again right before applying: the panel
-                        // may have been opened before the setting changed.
-                        final mode =
-                            await widget.controller.readAiAccessMode();
-                        if (!mounted) return;
-                        // Ask whenever either the stored setting or the mode
-                        // shown in this panel is "with confirmation".
-                        final needsConfirm =
-                            mode == EditorController.aiAccessConfirm ||
-                                _accessMode == EditorController.aiAccessConfirm;
-                        setState(() => _accessMode = mode);
-                        if (needsConfirm) {
-                          final ok = await _confirmAiApply();
-                          if (!ok || !mounted) return;
-                        }
-                        widget.controller.applyAiFixResult(blocks.last);
-                      },
-                      icon: const Icon(Icons.check, size: 14),
-                      label: Text(context.tr('Apply to editor')),
+                      onPressed: widget.compact
+                          ? _expandChat
+                          : () async {
+                              // Read the mode again right before applying: the panel
+                              // may have been opened before the setting changed.
+                              final mode =
+                                  await widget.controller.readAiAccessMode();
+                              if (!mounted) return;
+                              // Ask whenever either the stored setting or the mode
+                              // shown in this panel is "with confirmation".
+                              final needsConfirm =
+                                  mode == EditorController.aiAccessConfirm ||
+                                      _accessMode == EditorController.aiAccessConfirm;
+                              setState(() => _accessMode = mode);
+                              if (needsConfirm) {
+                                final ok = await _confirmAiApply();
+                                if (!ok || !mounted) return;
+                              }
+                              widget.controller.applyAiFixResult(blocks.last);
+                            },
+                      icon: Icon(
+                        widget.compact ? Icons.open_in_full : Icons.check,
+                        size: 14,
+                      ),
+                      label: Text(context.tr(
+                        widget.compact
+                            ? 'Open in full chat'
+                            : 'Apply to editor',
+                      )),
                       style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 10),

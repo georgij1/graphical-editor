@@ -304,6 +304,7 @@ class _CodeViewState extends State<CodeView> {
     _editorScrollController.addListener(_onEditorScroll);
     _editorScrollController.addListener(_onEditorViewportChanged);
     widget.controller.aiFixHandler = _fixWithAi;
+    widget.controller.aiApplyHandler = _applyAiSuggestion;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _syncHighlighting();
@@ -327,6 +328,9 @@ class _CodeViewState extends State<CodeView> {
     _hideSuggestions();
     if (identical(widget.controller.aiFixHandler, _fixWithAi)) {
       widget.controller.aiFixHandler = null;
+    }
+    if (identical(widget.controller.aiApplyHandler, _applyAiSuggestion)) {
+      widget.controller.aiApplyHandler = null;
     }
     _editorScrollController.removeListener(_onEditorScroll);
     _editorScrollController.removeListener(_onEditorViewportChanged);
@@ -611,6 +615,18 @@ class _CodeViewState extends State<CodeView> {
       );
   }
 
+  void _applyAiSuggestion(String fixed) {
+    if (!mounted) return;
+    setState(() {
+      _text.text = fixed;
+      _validation = _validate(fixed);
+      _remoteIssues = const <ValidationIssue>[];
+    });
+    _scheduleRemoteCheck();
+    widget.controller.closeAiFixPanel();
+    _showMessage(context.tr('AI suggestion loaded. Review and Apply.'));
+  }
+
   Future<void> _fixWithAi() async {
     final controller = widget.controller;
     controller.openAiFixPanel(
@@ -618,17 +634,7 @@ class _CodeViewState extends State<CodeView> {
       path: controller.codePath,
       source: _text.text,
       errors: _effectiveValidation.issues.map((i) => i.toString()).toList(),
-      onApply: (fixed) {
-        if (!mounted) return;
-        setState(() {
-          _text.text = fixed;
-          _validation = _validate(fixed);
-          _remoteIssues = const <ValidationIssue>[];
-        });
-        _scheduleRemoteCheck();
-        controller.closeAiFixPanel();
-        _showMessage(context.tr('AI suggestion loaded. Review and Apply.'));
-      },
+      onApply: _applyAiSuggestion,
     );
   }
 

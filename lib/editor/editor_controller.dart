@@ -374,6 +374,17 @@ class EditorController extends ChangeNotifier {
       List<String>.unmodifiable(_aiChatContextErrors);
   void Function(String fixed)? _aiChatApply;
   void Function(String fixed)? get aiChatApply => _aiChatApply;
+
+  /// Applies AI code to the currently open editor, registered by the editor
+  /// widget itself. Used when the chat was not opened from an "AI fix" action.
+  void Function(String fixed)? _aiApplyHandler;
+  void Function(String fixed)? get aiApplyHandler => _aiApplyHandler;
+  set aiApplyHandler(void Function(String fixed)? value) {
+    _aiApplyHandler = value;
+  }
+
+  /// Whether a reply with code can be applied to an open document.
+  bool get canApplyAiCode => _aiChatApply != null || _aiApplyHandler != null;
   String? _aiChatPendingPrompt;
   String? takeAiChatPendingPrompt() {
     final p = _aiChatPendingPrompt;
@@ -663,7 +674,7 @@ class EditorController extends ChangeNotifier {
   }
 
   void applyAiFixResult(String fixed) {
-    final apply = _aiChatApply;
+    final apply = _aiChatApply ?? _aiApplyHandler;
     if (apply != null) apply(fixed);
   }
 
