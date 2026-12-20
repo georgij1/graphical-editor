@@ -12,6 +12,13 @@ import '../../editor/editor_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../project/java_generator.dart';
 
+/// Quick slash commands shown in the chat input when it starts with '/'.
+const List<(String, String)> _slashCommandDefs = <(String, String)>[
+  ('/help', 'Show help'),
+  ('/new', 'Create new chat'),
+  ('/clear', 'Clear current chat'),
+];
+
 class AiChatPanel extends StatefulWidget {
   AiChatPanel({
     super.key,
@@ -64,6 +71,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   final Map<AiChatMessage, DateTime> _translationStarted = <AiChatMessage, DateTime>{};
   final Set<AiChatMessage> _translationCancelled = <AiChatMessage>{};
   final Set<String> _appliedCode = <String>{};
+  List<String> _slashSuggestions = const <String>[];
   Timer? _translationTicker;
   List<String> _suggestions = const <String>[];
   bool _suggestionsLoading = false;
@@ -91,6 +99,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
     _lastProjectId = widget.controller.currentProject?.id;
     _lastLanguageCount = widget.controller.translationLanguages.length;
     _syncAppliedCodes();
+    _input.addListener(_onInputChanged);
     widget.controller.addListener(_onControllerChanged);
     _loadModels();
     _loadAccessMode();
@@ -173,6 +182,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    _input.removeListener(_onInputChanged);
     _timer?.cancel();
     _translationTicker?.cancel();
     _suggestionTicker?.cancel();
@@ -1271,6 +1281,67 @@ class _AiChatPanelState extends State<AiChatPanel> {
     }
   }
 
+  /// Shows the quick slash commands while the input starts with '/'.
+  void _onInputChanged() {
+    final text = _input.text;
+    if (!text.startsWith('/')) {
+      if (_slashSuggestions.isNotEmpty) {
+        setState(() => _slashSuggestions = const <String>[]);
+      }
+      return;
+    }
+    final rest = text.substring(1);
+    final matches = <String>[];
+    for (final def in _slashCommandDefs) {
+      if (def.$1.startsWith('/$rest')) {
+        matches.add(def.$1);
+      }
+    }
+    if (!identical(matches, _slashSuggestions)) {
+      setState(() => _slashSuggestions = matches);
+    }
+  }
+
+  void _executeSlashCommand(String name) {
+    switch (name) {
+      case '/help':
+        _showSlashHelp();
+      case '/new':
+        widget.controller.createAiChat();
+      case '/clear':
+        final id = widget.controller.activeAiChat?.id;
+        if (id != null) widget.controller.deleteAiChat(id);
+    }
+    _input.clear();
+    setState(() => _slashSuggestions = const <String>[]);
+  }
+
+  void _showSlashHelp() {
+    final theme = Theme.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(ctx.tr('Quick commands')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (final def in _slashCommandDefs)
+              ListTile(
+                title: Text(def.$1),
+                subtitle: Text(ctx.tr(def.$2)),
+              ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(ctx.tr('Close')),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<String> _extractCodeBlocks(String text) {
     final blocks = <String>[];
     final re = RegExp(r'```[^\n]*\n([\s\S]*?)```', multiLine: true);
@@ -1625,6 +1696,12 @@ class _AiChatPanelState extends State<AiChatPanel> {
                                         return KeyEventResult.ignored;
                                       }
                                       final key = event.logicalKey;
+                                      if (_slashSuggestions.isNotEmpty &&
+                                          (key == LogicalKeyboardKey.enter ||
+                                              key == LogicalKeyboardKey.numpadEnter)) {
+                                        _executeSlashCommand(_slashSuggestions.first);
+                                        return KeyEventResult.handled;
+                                      }
                                       if (key != LogicalKeyboardKey.enter &&
                                           key != LogicalKeyboardKey.numpadEnter) {
                                         return KeyEventResult.ignored;
@@ -1673,6 +1750,28 @@ class _AiChatPanelState extends State<AiChatPanel> {
                                 ),
                               ],
                             ),
+                            if (_slashSuggestions.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Column(
+                                  children: <Widget>[
+                                    for (final name in _slashSuggestions)
+                                      InkWell(
+                                        onTap: () => _executeSlashCommand(name),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 14),
+                                          child: Text(
+                                            name,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
                             if (controller.aiChatApply != null)
                               Padding(
                                 padding: const EdgeInsets.only(top: 6),
