@@ -24,6 +24,15 @@ class AiClient {
   final http.Client _client;
   final String baseUrl;
   final Duration _timeout;
+  http.Client? _activeStreamClient;
+
+  void cancelActive() {
+    final c = _activeStreamClient;
+    _activeStreamClient = null;
+    try {
+      c?.close();
+    } catch (_) {}
+  }
 
   static String _normalize(String value) =>
       value.trim().replaceAll(RegExp(r'/+$'), '');
@@ -237,54 +246,66 @@ class AiClient {
     String? modelApiKey,
   }) async* {
     final root = _resolveBaseUrl(baseUrl);
-    if (_isOpenAiCompatible(root)) {
-      yield* _generateStreamOpenAiCompatible(
-        root: root,
-        model: model,
-        prompt: prompt,
-        system: system,
-        authToken: authToken,
-        modelApiKey: modelApiKey,
-        images: images,
-      );
-      return;
-    }
-    final path = _isServiceApi(root) ? '/generate' : '/api/generate';
-    final uri = Uri.parse('$root$path');
-    final request = http.Request('POST', uri)
-      ..headers.addAll(_headers(authToken, json: true, modelApiKey: modelApiKey, root: root))
-      ..body = jsonEncode(<String, dynamic>{
-        'model': model,
-        'prompt': prompt,
-        if (system != null && system.isNotEmpty) 'system': system,
-        if (images != null && images.isNotEmpty) 'images': images,
-        'stream': true,
-      });
-    final http.StreamedResponse response;
+    final streamClient = http.Client();
+    _activeStreamClient = streamClient;
     try {
-      response = await _client.send(request);
-    } catch (error) {
-      throw AiException('Cannot reach the AI server at $root.\n$error');
-    }
-    if (response.statusCode != 200) {
-      final body = await response.stream.bytesToString();
-      throw AiException('AI server returned ${response.statusCode}. ${body.trim()}');
-    }
-    await for (final line
-        in response.stream.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (line.trim().isEmpty) continue;
-      try {
-        final decoded = jsonDecode(line) as Map<String, dynamic>;
-        final chunk = decoded['response'] as String?;
-        if (chunk != null && chunk.isNotEmpty) {
-          yield chunk;
-        }
-        if (decoded['done'] == true) {
-          break;
-        }
-      } catch (_) {
-        // Ignore malformed partial lines.
+      if (_isOpenAiCompatible(root)) {
+        yield* _generateStreamOpenAiCompatible(
+          root: root,
+          model: model,
+          prompt: prompt,
+          system: system,
+          authToken: authToken,
+          modelApiKey: modelApiKey,
+          images: images,
+          client: streamClient,
+        );
+        return;
       }
+      final path = _isServiceApi(root) ? '/generate' : '/api/generate';
+      final uri = Uri.parse('$root$path');
+      final request = http.Request('POST', uri)
+        ..headers.addAll(_headers(authToken, json: true, modelApiKey: modelApiKey, root: root))
+        ..body = jsonEncode(<String, dynamic>{
+          'model': model,
+          'prompt': prompt,
+          if (system != null && system.isNotEmpty) 'system': system,
+          if (images != null && images.isNotEmpty) 'images': images,
+          'stream': true,
+        });
+      final http.StreamedResponse response;
+      try {
+        response = await streamClient.send(request);
+      } catch (error) {
+        throw AiException('Cannot reach the AI server at $root.\n$error');
+      }
+      if (response.statusCode != 200) {
+        final body = await response.stream.bytesToString();
+        throw AiException('AI server returned ${response.statusCode}. ${body.trim()}');
+      }
+      await for (final line
+          in response.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final decoded = jsonDecode(line) as Map<String, dynamic>;
+          final chunk = decoded['response'] as String?;
+          if (chunk != null && chunk.isNotEmpty) {
+            yield chunk;
+          }
+          if (decoded['done'] == true) {
+            break;
+          }
+        } catch (_) {
+          // Ignore malformed partial lines.
+        }
+      }
+    } finally {
+      if (identical(_activeStreamClient, streamClient)) {
+        _activeStreamClient = null;
+      }
+      try {
+        streamClient.close();
+      } catch (_) {}
     }
   }
 
@@ -296,6 +317,7 @@ class AiClient {
     String? authToken,
     String? modelApiKey,
     List<String>? images,
+    http.Client? client,
   }) async* {
     final uri = Uri.parse('$root/chat/completions');
     final messages = <Map<String, dynamic>>[];
@@ -333,7 +355,7 @@ class AiClient {
 
     final http.StreamedResponse response;
     try {
-      response = await _client.send(request);
+      response = await (client ?? _client).send(request);
     } catch (error) {
       throw AiException('Cannot reach the AI server at $root.\n$error');
     }

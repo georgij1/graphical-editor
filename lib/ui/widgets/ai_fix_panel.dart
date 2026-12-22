@@ -60,6 +60,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
   String? _selectedModelId;
   bool _loadingModels = true;
   bool _busy = false;
+  bool _cancelRequested = false;
   String? _error;
   Timer? _timer;
   int _elapsedSeconds = 0;
@@ -1339,6 +1340,19 @@ class _AiChatPanelState extends State<AiChatPanel> {
     );
   }
 
+  void _cancelGeneration() {
+    if (!_busy) return;
+    _cancelRequested = true;
+    widget.client.cancelActive();
+    _timer?.cancel();
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _error = null;
+      });
+    }
+  }
+
   Future<void> _runGeneration({
     required AiChatSession chat,
     required AiChatMessage assistant,
@@ -1354,6 +1368,7 @@ class _AiChatPanelState extends State<AiChatPanel> {
     setState(() {
       _error = null;
       _busy = true;
+      _cancelRequested = false;
       _elapsedSeconds = 0;
     });
     _scrollToBottom();
@@ -1361,15 +1376,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _elapsedSeconds++);
     });
+    var received = false;
     try {
       await widget.controller.awaitAiProjectIndex();
+      if (_cancelRequested || !mounted) return;
       final prompt = _buildPrompt(
         chat,
         promptText,
         history: history,
         indexHits: indexHits,
       );
-      var received = false;
       await for (final chunk in widget.client.generateStream(
         model: model,
         prompt: prompt,
@@ -1383,13 +1399,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
             'The project context is included in the prompt: rely on it and never ask the user for details (programming language, framework, build tool, file structure) that it already contains.',
       )) {
         if (!mounted) return;
+        if (_cancelRequested) break;
         received = true;
         assistant.content += chunk;
         widget.controller.notifyAiChatsChanged();
         setState(() {});
         _scrollToBottom();
       }
-      if (!received && assistant.content.trim().isEmpty) {
+      if (_cancelRequested) {
+        // Keep partial response; no error.
+      } else if (!received && assistant.content.trim().isEmpty) {
         assistant.content = context.tr('(empty response)');
         widget.controller.notifyAiChatsChanged();
       } else if (assistant.role == AiChatRole.assistant &&
@@ -1397,10 +1416,23 @@ class _AiChatPanelState extends State<AiChatPanel> {
         await _maybeAutoTranslate(assistant);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (_cancelRequested) {
+        // User canceled; ignore transport errors from a closed client.
+      } else if (mounted) {
+        setState(() => _error = e.toString());
+      }
     } finally {
       _timer?.cancel();
-      if (mounted) setState(() => _busy = false);
+      if (_cancelRequested && assistant.content.trim().isEmpty && mounted) {
+        assistant.content = context.tr('Request cancelled');
+        widget.controller.notifyAiChatsChanged();
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _cancelRequested = false;
+        });
+      }
       widget.controller.persistAiChats();
     }
   }
@@ -1742,6 +1774,16 @@ class _AiChatPanelState extends State<AiChatPanel> {
                                                   const SizedBox(width: 8),
                                           Text('${context.tr('Thinking...')} ${_elapsedSeconds}s',
                                               style: const TextStyle(fontSize: 12)),
+                                          const SizedBox(width: 8),
+                                          TextButton.icon(
+                                            onPressed: _cancelGeneration,
+                                            icon: const Icon(Icons.stop_circle_outlined, size: 14),
+                                            label: Text(context.tr('Cancel')),
+                                            style: TextButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                                            ),
+                                          ),
                                         ],
                                       ),
                                     );
@@ -1900,9 +1942,14 @@ class _AiChatPanelState extends State<AiChatPanel> {
                                 ),
                                 const SizedBox(width: 8),
                                 IconButton.filled(
-                                  onPressed: _busy || _selectedModelId == null ? null : _send,
-                                  icon: const Icon(Icons.send, size: 18),
-                                  tooltip: context.tr('Send'),
+                                  onPressed: _busy
+                                      ? _cancelGeneration
+                                      : (_selectedModelId == null ? null : _send),
+                                  icon: Icon(
+                                    _busy ? Icons.stop_rounded : Icons.send,
+                                    size: 18,
+                                  ),
+                                  tooltip: context.tr(_busy ? 'Cancel' : 'Send'),
                                 ),
                               ],
                             ),
@@ -2361,7 +2408,10 @@ class _AiChatPanelState extends State<AiChatPanel> {
                     ),
                   ),
                 if (!isUser && msg.content.trim().isEmpty && _busy)
-                  _ThinkingIndicator(elapsedSeconds: _elapsedSeconds)
+                  _ThinkingIndicator(
+                    elapsedSeconds: _elapsedSeconds,
+                    onCancel: _cancelGeneration,
+                  )
                 else if (msg.content.trim().isNotEmpty && !(isUser && msg.content == '[image]' && msg.images.isNotEmpty))
                   _AssistantMessageContent(
                     text: displayedContent,
@@ -3048,8 +3098,9 @@ class _AiChatPanelState extends State<AiChatPanel> {
 }
 
 class _ThinkingIndicator extends StatefulWidget {
-  const _ThinkingIndicator({required this.elapsedSeconds});
+  const _ThinkingIndicator({required this.elapsedSeconds, this.onCancel});
   final int elapsedSeconds;
+  final VoidCallback? onCancel;
 
   @override
   State<_ThinkingIndicator> createState() => _ThinkingIndicatorState();
@@ -3120,6 +3171,21 @@ class _ThinkingIndicatorState extends State<_ThinkingIndicator>
             color: theme.colorScheme.onSurfaceVariant,
           ),
         ),
+        if (widget.onCancel != null) ...<Widget>[
+          const SizedBox(width: 8),
+          TextButton.icon(
+            onPressed: widget.onCancel,
+            icon: const Icon(Icons.stop_circle_outlined, size: 14),
+            label: Text(
+              context.tr('Cancel'),
+              style: const TextStyle(fontSize: 12),
+            ),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+          ),
+        ],
       ],
     );
   }

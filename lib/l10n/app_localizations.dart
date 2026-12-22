@@ -778,6 +778,7 @@ class AppLocalizations {
     'Skip': 'Пропустить',
     'Skipped': 'Пропущено',
     'Continue': 'Продолжить',
+    'Request cancelled': 'Запрос отменён',
     'Source copied to clipboard.': 'Исходник скопирован в буфер обмена.',
     'AI suggestion loaded. Review and Apply.':
         'Предложение ИИ загружено. Проверьте и нажмите «Применить».',
